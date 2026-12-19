@@ -3491,6 +3491,14 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
   if (!req.url || !req.url.startsWith('/api/')) {
     return false;
   }
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, apikey');
+  if (req.method === 'OPTIONS') {
+    res.statusCode = 204;
+    res.end();
+    return true;
+  }
   try {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname === '/api/shodan-audit') {

@@ -1,7 +1,7 @@
 {
   "name": "ojo-f3nix",
   "private": true,
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Ojo F3nix — Centro de Operaciones 3D, Ciberseguridad, Cámaras y Datos Mundiales en Vivo (100% Gratis)",
   "author": "f3nixhack",
   "license": "MIT",
@@ -11,6 +11,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build && node scripts/build-server.mjs",
     "build:web": "vite build",
+    "android:sync": "npm run build:web && node scripts/sync-android-web.mjs",
     "start": "node dist-server/prodServer.mjs",
     "electron:start": "npm run build && electron .",
     "dist:win": "node scripts/generate-icon.mjs && npm run build && electron-builder --win",

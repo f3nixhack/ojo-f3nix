@@ -1,7 +1,14 @@
-import { useState } from 'react';
-import { ArrowUpCircle, Building2, Cloud, RefreshCw, Send, Settings, Video, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { ArrowUpCircle, Building2, Cloud, Gift, RefreshCw, Send, Settings, ShieldCheck, Video, X } from 'lucide-react';
 import type { AppUpdateInfo, IntegrationSettings } from '../types/geoeye';
 import { sendTelegramAlert } from '../lib/api';
+import {
+  getAndroidAdFreeMinutes,
+  isAndroidApp,
+  isAndroidPrivacyOptionsRequired,
+  openAndroidPrivacyOptions,
+  requestAndroidRewardedAdFree,
+} from '../lib/androidBridge';
 
 interface IntegrationsModalProps {
   isOpen: boolean;
@@ -29,6 +36,16 @@ export function IntegrationsModal({
   const [draft, setDraft] = useState<IntegrationSettings>(settings);
   const [tgStatus, setTgStatus] = useState<string | null>(null);
   const [testingTg, setTestingTg] = useState(false);
+  const androidNative = isAndroidApp();
+  const [adFreeMinutes, setAdFreeMinutes] = useState<number>(() => getAndroidAdFreeMinutes());
+  const [privacyRequired, setPrivacyRequired] = useState<boolean>(() => isAndroidPrivacyOptionsRequired());
+
+  useEffect(() => {
+    if (isOpen && androidNative) {
+      setAdFreeMinutes(getAndroidAdFreeMinutes());
+      setPrivacyRequired(isAndroidPrivacyOptionsRequired());
+    }
+  }, [isOpen, androidNative]);
 
   if (!isOpen) return null;
 
@@ -190,44 +207,93 @@ export function IntegrationsModal({
             </label>
           </div>
 
-          {/* 5. Actualizaciones desde GitHub */}
-          <div className="p-3.5 rounded-xl bg-slate-900/75 border border-slate-800 flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 font-bold text-emerald-300">
-                <ArrowUpCircle className="w-4 h-4 shrink-0" />
-                Actualizaciones de Ojo F3nix (v{updateInfo?.currentVersion ?? '1.0.0'})
-              </div>
-              <div className="text-[10px] text-slate-400 mt-0.5">
-                {updateInfo?.updateAvailable
-                  ? `Nueva versión v${updateInfo.latestVersion} disponible para descargar.`
-                  : 'Comprueba automáticamente nuevas versiones en GitHub Releases.'}
-              </div>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              {updateInfo?.updateAvailable ? (
+          {/* 5. Actualizaciones desde GitHub (solo PC/Web) o Controles Android */}
+          {androidNative ? (
+            <div className="p-3.5 rounded-xl bg-slate-900/75 border border-emerald-500/30 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 font-bold text-emerald-300">
+                    <Gift className="w-4 h-4 shrink-0" />
+                    Ojo F3nix Android · Modo Sin Banner
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">
+                    {adFreeMinutes > 0
+                      ? `Banner oculto activo (${adFreeMinutes} min restantes).`
+                      : 'Opcional: mirá 1 anuncio corto para ocultar el banner inferior durante 2 horas.'}
+                  </div>
+                </div>
                 <button
                   type="button"
                   onClick={() => {
-                    onClose();
-                    onOpenUpdateModal();
+                    requestAndroidRewardedAdFree((granted, mins) => {
+                      if (granted) setAdFreeMinutes(mins);
+                    });
                   }}
-                  className="px-2.5 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-bold hover:bg-emerald-400 cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 hover:bg-emerald-500/30 font-bold cursor-pointer shrink-0"
                 >
-                  Actualizar v{updateInfo.latestVersion}
+                  {adFreeMinutes > 0 ? `${adFreeMinutes} min` : 'Quitar 2 hs'}
                 </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={isCheckingUpdate}
-                  onClick={onCheckUpdate}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-cyan-300 hover:border-cyan-400/50 font-semibold cursor-pointer disabled:opacity-50"
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800">
+                <a
+                  href="https://ojo-f3nix-kvpr.vercel.app/privacidad"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-[10.5px] text-cyan-300 hover:underline"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isCheckingUpdate ? 'animate-spin' : ''}`} />
-                  {isCheckingUpdate ? 'Buscando...' : 'Buscar actualización'}
-                </button>
-              )}
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  Política de Privacidad
+                </a>
+                {privacyRequired && (
+                  <button
+                    type="button"
+                    onClick={() => openAndroidPrivacyOptions()}
+                    className="px-2 py-1 rounded-md bg-slate-950 border border-slate-700 text-slate-200 text-[10.5px] cursor-pointer"
+                  >
+                    Privacidad de anuncios (GDPR)
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="p-3.5 rounded-xl bg-slate-900/75 border border-slate-800 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 font-bold text-emerald-300">
+                  <ArrowUpCircle className="w-4 h-4 shrink-0" />
+                  Actualizaciones de Ojo F3nix (v{updateInfo?.currentVersion ?? '1.4.0'})
+                </div>
+                <div className="text-[10px] text-slate-400 mt-0.5">
+                  {updateInfo?.updateAvailable
+                    ? `Nueva versión v${updateInfo.latestVersion} disponible para descargar.`
+                    : 'Comprueba automáticamente nuevas versiones en GitHub Releases.'}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {updateInfo?.updateAvailable ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenUpdateModal();
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-bold hover:bg-emerald-400 cursor-pointer"
+                  >
+                    Actualizar v{updateInfo.latestVersion}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isCheckingUpdate}
+                    onClick={onCheckUpdate}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-cyan-300 hover:border-cyan-400/50 font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isCheckingUpdate ? 'animate-spin' : ''}`} />
+                    {isCheckingUpdate ? 'Buscando...' : 'Buscar actualización'}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="px-5 py-3 border-t border-slate-800 bg-slate-950/75 flex items-center justify-between gap-2">

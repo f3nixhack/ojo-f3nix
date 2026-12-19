@@ -68,6 +68,13 @@ import { WelcomeModal } from './components/WelcomeModal';
 import { SecurityCheckModal } from './components/SecurityCheckModal';
 import { MyCityModal } from './components/MyCityModal';
 import {
+  isAndroidApp,
+  maybeShowAndroidInterstitial,
+  notifyAndroidAppReady,
+  preloadAndroidInterstitial,
+  shareFromAndroidOrWeb,
+} from './lib/androidBridge';
+import {
   auditShodanTarget,
   checkAppUpdate,
   checkPhishingUrl,
@@ -237,11 +244,18 @@ function computeAssetDiff(prev: MonitoredAsset, next: MonitoredAsset): AssetDiff
 }
 
 export default function App() {
+  const androidNative = useMemo(() => isAndroidApp(), []);
   // Visual / Globe state
   const [shaderMode, setShaderMode] = useState<ShaderMode>('standard');
   const [baseMap, setBaseMap] = useState<BaseMapMode>('satellite');
-  const [drawerOpen, setDrawerOpen] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
+  );
   const [drawerTab, setDrawerTab] = useState<'layers' | 'assets' | 'cameras' | 'tools'>('layers');
+
+  useEffect(() => {
+    notifyAndroidAppReady();
+  }, []);
   const [flyTo, setFlyTo] = useState<FlyToTarget | null>(null);
   const [cursorCoords, setCursorCoords] = useState({ lat: -34.6037, lon: -58.3816, altKm: 12500 });
   const [clockUtc, setClockUtc] = useState(() => new Date().toISOString().slice(11, 19));
@@ -1783,7 +1797,9 @@ export default function App() {
   // Botón Compartir Vista (link directo con coordenadas y filtro)
   const handleShareView = useCallback(async () => {
     const base =
-      window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1' ||
+      window.location.hostname === 'appassets.androidplatform.net'
         ? 'https://ojo-f3nix-kvpr.vercel.app'
         : window.location.origin;
     const params = new URLSearchParams({
@@ -1793,6 +1809,9 @@ export default function App() {
       shader: shaderMode,
     });
     const shareUrl = `${base}/?${params.toString()}`;
+    if (shareFromAndroidOrWeb('Ojo F3nix — Vista 3D en vivo', `Mirá esta vista en vivo en Ojo F3nix:\n${shareUrl}`)) {
+      return;
+    }
     try {
       await navigator.clipboard.writeText(shareUrl);
       showToast('🔗 Link directo copiado al portapapeles (listo para WhatsApp/Telegram)', 'ok');
@@ -2150,13 +2169,13 @@ export default function App() {
 
       {/* TOP TACTICAL COMMAND BAR */}
       {!tvMode && (
-      <header className="pointer-events-none absolute top-3 left-3 right-3 z-30 flex flex-wrap lg:flex-nowrap items-center justify-between gap-2">
+      <header className="pointer-events-none absolute top-2 md:top-3 left-2 md:left-3 right-2 md:right-3 z-30 flex flex-nowrap items-center justify-between gap-1.5 md:gap-2">
         {/* Brand + Shodan Quick Audit */}
-        <div className="pointer-events-auto flex items-center gap-1.5 rounded-2xl border border-cyan-500/30 bg-[#060c19]/88 backdrop-blur-md px-2.5 py-1.5 shadow-xl shrink-0">
-          <div className="flex items-center gap-1.5 pr-2 border-r border-slate-800">
+        <div className="pointer-events-auto flex items-center gap-1.5 rounded-2xl border border-cyan-500/30 bg-[#060c19]/88 backdrop-blur-md px-2 md:px-2.5 py-1.5 shadow-xl min-w-0">
+          <div className="flex items-center gap-1.5 pr-1.5 md:pr-2 border-r border-slate-800 shrink-0">
             <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_10px_#34d399] animate-pulse" />
             <div>
-              <div className="text-[11px] font-bold tracking-wider text-white leading-none whitespace-nowrap">OJO F3NIX</div>
+              <div className="text-[10.5px] md:text-[11px] font-bold tracking-wider text-white leading-none whitespace-nowrap">OJO F3NIX</div>
               <div className="text-[8.5px] font-mono text-cyan-400/90 mt-0.5 hidden xl:block whitespace-nowrap">CIBER-OSINT 3D · $0</div>
             </div>
           </div>
@@ -2166,9 +2185,9 @@ export default function App() {
               e.preventDefault();
               handleAuditTarget(scanInput);
             }}
-            className="flex items-center gap-1"
+            className="flex items-center gap-1 min-w-0"
           >
-            <div className="relative">
+            <div className="relative hidden sm:block">
               <Search className="w-3 h-3 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
@@ -2181,7 +2200,7 @@ export default function App() {
             <button
               type="submit"
               disabled={isScanning || !scanInput.trim()}
-              className="px-2 py-1 rounded-lg text-[11px] font-semibold bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/45 text-cyan-200 disabled:opacity-45 cursor-pointer whitespace-nowrap"
+              className="hidden sm:inline-flex px-2 py-1 rounded-lg text-[11px] font-semibold bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/45 text-cyan-200 disabled:opacity-45 cursor-pointer whitespace-nowrap"
             >
               {isScanning ? '...' : 'Auditar'}
             </button>
@@ -2198,8 +2217,8 @@ export default function App() {
         </div>
 
         {/* Right Controls */}
-        <div className="pointer-events-auto flex items-center gap-1 rounded-2xl border border-slate-700/70 bg-[#060c19]/88 backdrop-blur-md px-2 py-1.5 shadow-xl shrink-0">
-          <div className="flex items-center gap-0.5 pr-1.5 border-r border-slate-800">
+        <div className="pointer-events-auto flex items-center gap-1 rounded-2xl border border-slate-700/70 bg-[#060c19]/88 backdrop-blur-md px-1.5 md:px-2 py-1.5 shadow-xl shrink-0">
+          <div className="hidden md:flex items-center gap-0.5 pr-1.5 border-r border-slate-800">
             <Eye className="w-3.5 h-3.5 text-slate-400 mr-0.5 hidden xl:block" />
             {(
               [
@@ -2227,7 +2246,7 @@ export default function App() {
             ))}
           </div>
 
-          <div className="flex items-center gap-0.5 pr-1.5 border-r border-slate-800">
+          <div className="hidden lg:flex items-center gap-0.5 pr-1.5 border-r border-slate-800">
             <Map className="w-3.5 h-3.5 text-slate-400 hidden xl:block" />
             {(
               [
@@ -2251,8 +2270,11 @@ export default function App() {
           </div>
 
           <button
-            onClick={() => setOpsWallOpen(true)}
-            className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 text-cyan-200 cursor-pointer whitespace-nowrap"
+            onClick={() => {
+              preloadAndroidInterstitial();
+              setOpsWallOpen(true);
+            }}
+            className="hidden sm:inline-flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 text-cyan-200 cursor-pointer whitespace-nowrap"
             title="Muro de Cámaras (Ops Wall)"
           >
             <Video className="w-3.5 h-3.5" />
@@ -2264,7 +2286,7 @@ export default function App() {
               setEdgeAiUrl(undefined);
               setEdgeAiOpen(true);
             }}
-            className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-200 cursor-pointer whitespace-nowrap"
+            className="hidden md:inline-flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-200 cursor-pointer whitespace-nowrap"
             title="IA Edge sobre Video (TensorFlow.js)"
           >
             <Cpu className="w-3.5 h-3.5" />
@@ -2284,7 +2306,7 @@ export default function App() {
             {socAlerts.length}
           </button>
 
-          {updateInfo?.updateAvailable && (
+          {!androidNative && updateInfo?.updateAvailable && (
             <button
               onClick={() => setUpdateModalOpen(true)}
               className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-[0_0_12px_rgba(16,185,129,0.5)] cursor-pointer whitespace-nowrap"
@@ -2326,11 +2348,12 @@ export default function App() {
 
       {/* LEFT COLLAPSIBLE OPERATIONS DRAWER */}
       {!tvMode && (
-      <div className="pointer-events-none absolute top-[112px] lg:top-[64px] left-3 bottom-16 z-20 flex items-start gap-1.5">
+      <div className="pointer-events-none absolute top-[58px] md:top-[64px] left-2 right-2 md:right-auto md:left-3 bottom-[68px] md:bottom-16 z-25 md:z-20 flex items-start gap-1.5">
         {drawerOpen && (
-          <aside className="pointer-events-auto w-[312px] max-h-full flex flex-col rounded-2xl border border-slate-700/75 bg-[#060c19]/90 backdrop-blur-md shadow-2xl overflow-hidden text-xs">
-            {/* 4 Clean Tabs */}
-            <div className="grid grid-cols-4 border-b border-slate-800 bg-slate-950/75">
+          <aside className="pointer-events-auto w-full md:w-[312px] max-h-full flex flex-col rounded-2xl border border-slate-700/75 bg-[#060c19]/95 md:bg-[#060c19]/90 backdrop-blur-md shadow-2xl overflow-hidden text-xs">
+            {/* 4 Clean Tabs + mobile close */}
+            <div className="flex items-center border-b border-slate-800 bg-slate-950/75">
+            <div className="flex-1 grid grid-cols-4">
               {(
                 [
                   ['layers', 'Capas', Layers],
@@ -2352,6 +2375,15 @@ export default function App() {
                   {label}
                 </button>
               ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(false)}
+              className="md:hidden px-2.5 py-2 text-slate-400 hover:text-white cursor-pointer"
+              title="Cerrar panel"
+            >
+              <X className="w-4 h-4" />
+            </button>
             </div>
 
             <div className="p-3 overflow-y-auto space-y-3">
@@ -3310,7 +3342,7 @@ export default function App() {
 
         <button
           onClick={() => setDrawerOpen((v) => !v)}
-          className="pointer-events-auto mt-2 p-1.5 rounded-xl border border-slate-700/80 bg-[#060c19]/90 text-slate-300 hover:text-white hover:border-cyan-400/60 shadow-lg cursor-pointer"
+          className="hidden md:inline-flex pointer-events-auto mt-2 p-1.5 rounded-xl border border-slate-700/80 bg-[#060c19]/90 text-slate-300 hover:text-white hover:border-cyan-400/60 shadow-lg cursor-pointer"
           title={drawerOpen ? 'Ocultar panel izquierdo' : 'Mostrar panel izquierdo'}
         >
           {drawerOpen ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
@@ -3320,7 +3352,7 @@ export default function App() {
 
       {/* RIGHT FLOATING DOCK: TABBED INSPECTOR + CORRELATION */}
       {!tvMode && (selected || correlation) && (
-        <div className="pointer-events-none absolute top-[112px] lg:top-[64px] right-3 bottom-24 z-20 flex flex-col items-end gap-2">
+        <div className="pointer-events-none absolute top-auto md:top-[64px] left-2 right-2 md:left-auto md:right-3 bottom-[68px] md:bottom-24 z-25 md:z-20 flex flex-col items-stretch md:items-end gap-2 max-h-[64vh] md:max-h-none">
           {selected && correlation && (
             <div className="pointer-events-auto w-[340px] max-w-[calc(100vw-24px)] grid grid-cols-2 gap-1 p-1 rounded-xl border border-slate-700/80 bg-[#060c19]/92 backdrop-blur-md text-[11px] font-semibold shadow-lg">
               <button
@@ -3411,9 +3443,9 @@ export default function App() {
         </div>
       )}
 
-      {/* BOTTOM TACTICAL DOCK */}
+      {/* BOTTOM TACTICAL DOCK (DESKTOP) */}
       {!tvMode && (
-      <footer className="pointer-events-none absolute bottom-3 left-3 right-3 z-20 flex flex-wrap items-end justify-between gap-2">
+      <footer className="hidden md:flex pointer-events-none absolute bottom-3 left-3 right-3 z-20 flex-wrap items-end justify-between gap-2">
         <div className="pointer-events-auto flex items-center gap-2.5 px-3 py-1.5 rounded-xl border border-slate-700/75 bg-[#060c19]/88 backdrop-blur-md font-mono text-[11px] text-slate-300 shadow-lg">
           <span className="text-cyan-300 font-semibold">UTC {clockUtc}Z</span>
           <span className="text-slate-600">|</span>
@@ -3584,10 +3616,111 @@ export default function App() {
       </footer>
       )}
 
+      {/* NATIVE-STYLE MOBILE BOTTOM NAV BAR (< 768px) */}
+      {!tvMode && (
+        <nav className="md:hidden fixed bottom-1.5 left-2 right-2 z-30 grid grid-cols-5 gap-1 p-1 rounded-2xl border border-slate-700/80 bg-[#060c19]/95 backdrop-blur-md shadow-2xl">
+          <button
+            type="button"
+            onClick={() => {
+              setSelected(null);
+              if (drawerOpen && drawerTab === 'layers') {
+                setDrawerOpen(false);
+              } else {
+                setDrawerTab('layers');
+                setDrawerOpen(true);
+              }
+            }}
+            className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[10px] font-semibold cursor-pointer ${
+              drawerOpen && drawerTab === 'layers'
+                ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/40'
+                : 'text-slate-300'
+            }`}
+          >
+            <Layers className="w-4 h-4" />
+            Capas
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setDrawerOpen(false);
+              preloadAndroidInterstitial();
+              handleOpenMyCity();
+            }}
+            className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[10px] font-semibold cursor-pointer ${
+              myCityOpen
+                ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
+                : 'text-emerald-300'
+            }`}
+          >
+            <MapPin className="w-4 h-4" />
+            Mi Ciudad
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSelected(null);
+              if (drawerOpen && drawerTab === 'cameras') {
+                setDrawerOpen(false);
+              } else {
+                setDrawerTab('cameras');
+                setDrawerOpen(true);
+              }
+            }}
+            className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[10px] font-semibold cursor-pointer ${
+              drawerOpen && drawerTab === 'cameras'
+                ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/40'
+                : 'text-slate-300'
+            }`}
+          >
+            <Video className="w-4 h-4" />
+            Cámaras
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setDrawerOpen(false);
+              preloadAndroidInterstitial();
+              setSecurityCheckOpen(true);
+            }}
+            className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[10px] font-semibold cursor-pointer ${
+              securityCheckOpen
+                ? 'bg-amber-500/20 text-amber-200 border border-amber-400/40'
+                : 'text-amber-300'
+            }`}
+          >
+            <ShieldCheck className="w-4 h-4" />
+            Seguridad
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSelected(null);
+              if (drawerOpen && drawerTab === 'tools') {
+                setDrawerOpen(false);
+              } else {
+                setDrawerTab('tools');
+                setDrawerOpen(true);
+              }
+            }}
+            className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[10px] font-semibold cursor-pointer ${
+              drawerOpen && drawerTab === 'tools'
+                ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/40'
+                : 'text-slate-300'
+            }`}
+          >
+            <Wrench className="w-4 h-4" />
+            Útiles
+          </button>
+        </nav>
+      )}
+
       {/* MODALS */}
       <OpsWallModal
         isOpen={opsWallOpen}
-        onClose={() => setOpsWallOpen(false)}
+        onClose={() => {
+          setOpsWallOpen(false);
+          maybeShowAndroidInterstitial('ops_wall_close');
+        }}
         cameras={cameras}
         pinnedIds={pinnedCameraIds}
         onTogglePin={(id) =>
@@ -3706,13 +3839,19 @@ export default function App() {
 
       <SecurityCheckModal
         isOpen={securityCheckOpen}
-        onClose={() => setSecurityCheckOpen(false)}
+        onClose={() => {
+          setSecurityCheckOpen(false);
+          maybeShowAndroidInterstitial('security_check_close');
+        }}
         onAuditTarget={(target) => handleAuditTarget(target)}
       />
 
       <MyCityModal
         isOpen={myCityOpen}
-        onClose={() => setMyCityOpen(false)}
+        onClose={() => {
+          setMyCityOpen(false);
+          maybeShowAndroidInterstitial('my_city_close');
+        }}
         loading={myCityLoading}
         location={myCityLoc}
         weather={myCityWeather}

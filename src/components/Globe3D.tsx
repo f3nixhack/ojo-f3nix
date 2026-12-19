@@ -219,6 +219,7 @@ export function Globe3D({
     const envIon = (import.meta.env.VITE_CESIUM_ION_TOKEN as string | undefined)?.trim();
     if (envIon) Cesium.Ion.defaultAccessToken = envIon;
 
+    const isCompactMobile = typeof window !== 'undefined' && (window.innerWidth < 768 || window.location.hostname === 'appassets.androidplatform.net');
     const hiddenCredits = document.createElement('div');
     const viewer = new Cesium.Viewer(containerRef.current, {
       baseLayer: false,
@@ -234,13 +235,18 @@ export function Globe3D({
       timeline: false,
       creditContainer: hiddenCredits,
       requestRenderMode: false,
-      msaaSamples: 2,
+      msaaSamples: isCompactMobile ? 1 : 2,
       contextOptions: {
         webgl: {
-          preserveDrawingBuffer: true,
+          preserveDrawingBuffer: !isCompactMobile,
+          powerPreference: isCompactMobile ? 'default' : 'high-performance',
         },
       },
     });
+    if (isCompactMobile) {
+      const dpr = window.devicePixelRatio || 1;
+      viewer.resolutionScale = Math.min(1, 1.35 / dpr);
+    }
 
     viewer.scene.backgroundColor = Cesium.Color.fromCssColorString('#04070f');
     viewer.scene.globe.baseColor = Cesium.Color.fromCssColorString('#071020');

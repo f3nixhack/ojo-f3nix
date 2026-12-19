@@ -6,6 +6,8 @@
     <a href="https://ojo-f3nix-kvpr.vercel.app/"><strong>🌐 Abrir Versión Web en Vivo (sin instalar)</strong></a>
     &nbsp;·&nbsp;
     <a href="https://github.com/f3nixhack/ojo-f3nix/releases/latest"><strong>🪟 Descargar App Windows (.exe)</strong></a>
+    &nbsp;·&nbsp;
+    <a href="https://ojo-f3nix-kvpr.vercel.app/privacidad"><strong>🔒 Política de Privacidad</strong></a>
   </p>
 </div>
 
@@ -28,7 +30,7 @@
 
 ### Opción A — Instalador / Portable para Windows (`.exe`) *(Recomendado — no requiere Node.js)*
 1. Entrá a la sección **[Releases](../../releases)** de este repositorio.
-2. Descargá **`Ojo-F3nix-Setup-1.3.0.exe`** (instalador clásico) o **`Ojo-F3nix-Portable-1.3.0.exe`** (sin instalar).
+2. Descargá **`Ojo-F3nix-Setup-1.4.0.exe`** (instalador clásico) o **`Ojo-F3nix-Portable-1.4.0.exe`** (sin instalar).
 3. Hacé doble clic y listo. *(Si Windows SmartScreen muestra aviso por ser software independiente sin firma paga, hacé clic en **Más información → Ejecutar de todas formas**).*
 
 ### Opción B — Desde el código fuente con 1 clic (Windows / Mac / Linux)
@@ -53,6 +55,7 @@ npm run start
 - **Auditoría Shodan InternetDB + RDAP + DNS (SPF/DMARC) + Headers HTTP + TLS** (sin API key), incluyendo botón rápido **`Mi IP`** e importador de reportes propios **Nmap (`.xml`)**.
 - **Reputación IP & Vulnerabilidades Explotadas Hoy (`CISA KEV` + `Blocklist.de` + `abuse.ch`)**, traducidas al español.
 - **Centro "¿Estoy Seguro?" para todos:** verificador privado de **contraseñas filtradas (`HaveIBeenPwned` k-Anonymity local)**, **generador de claves seguras** y verificador de **Phishing / Malware en vivo** (`OpenPhish` + `URLhaus` + `Blocklist`).
+- **Modo Móvil Responsive & App Android nativa (`android/`, API 36):** barra inferior táctil (`Capas`, `Mi Ciudad`, `Cámaras`, `Seguridad`, `Útiles`), optimización GPU WebGL para teléfonos, integración AdMob/UMP aislada (`debug` pruebas / `release` Play Store) y página oficial de Privacidad (`/privacidad`).
 - **Botón `📍 Mi Ciudad` + Pronóstico 12 hs:** resumen personalizado con clima actual, alerta de lluvia por hora, próximo paso de la ISS, sismo más cercano, vuelos cercanos y auditoría de tu IP.
 - **Monitor Dólar AR (`DolarApi`) & Cripto (`CoinGecko`) en vivo**, **Radar "¿Tembló recién?" (LatAm y Mundo)**, **Zapping Mundial de Cámaras** con filtros amigables y **Guía de Bienvenida Rápida** para nuevos visitantes.
 - **Semáforo de Caídas de Servicios Globales** en vivo (Cloudflare, GitHub, Discord, OpenAI, Vercel, Supabase y Reddit).

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.OjoF3nix" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#04070F</item>
+    </style>
+</resources>

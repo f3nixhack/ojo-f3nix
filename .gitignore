@@ -27,3 +27,16 @@ Thumbs.db
 
 # Supabase local temp
 supabase/.temp
+
+# Android local / build / signing secrets (never commit keystores or build outputs)
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+android/keystore/
+android/keystore.properties
+android/admob.properties
+android/app/src/main/assets/www/
+*.jks
+*.keystore

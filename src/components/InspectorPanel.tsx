@@ -191,7 +191,7 @@ export function InspectorPanel({
   }
 
   return (
-    <aside className="w-[340px] max-w-[calc(100vw-24px)] max-h-[calc(100vh-175px)] flex flex-col rounded-2xl border border-cyan-500/30 bg-[#070d1b]/92 backdrop-blur-md shadow-2xl overflow-hidden text-xs">
+    <aside className="w-full md:w-[340px] max-w-full md:max-w-[calc(100vw-24px)] max-h-[60vh] md:max-h-[calc(100vh-175px)] flex flex-col rounded-2xl border border-cyan-500/30 bg-[#070d1b]/95 md:bg-[#070d1b]/92 backdrop-blur-md shadow-2xl overflow-hidden text-xs">
       {/* Header */}
       <div className="px-3.5 py-2.5 border-b border-slate-800/90 bg-slate-950/70 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
