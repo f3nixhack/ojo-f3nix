@@ -2,6 +2,11 @@
   <img src="build/icon.png" alt="Ojo F3nix" width="84" />
   <h1>Ojo F3nix — Centro de Operaciones 3D y Ciberseguridad</h1>
   <p><strong>Plataforma geoespacial 3D, OSINT defensivo, cámaras públicas en vivo y monitoreo mundial en tiempo real — 100% en español y 100% gratis (<code>$0</code>, sin tarjeta).</strong></p>
+  <p>
+    <a href="https://ojo-f3nix-kvpr.vercel.app/"><strong>🌐 Abrir Versión Web en Vivo (sin instalar)</strong></a>
+    &nbsp;·&nbsp;
+    <a href="https://github.com/f3nixhack/ojo-f3nix/releases/latest"><strong>🪟 Descargar App Windows (.exe)</strong></a>
+  </p>
 </div>
 
 ---
