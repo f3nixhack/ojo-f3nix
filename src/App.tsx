@@ -2018,7 +2018,7 @@ export default function App() {
   );
 
   return (
-    <div className="relative w-screen h-screen overflow-hidden bg-[#04070f] text-slate-100">
+    <div className="relative w-full h-full overflow-hidden bg-[#04070f] text-slate-100">
       {/* FULL-BLEED 3D CESIUM GLOBE */}
       <div className="absolute inset-0">
         <Globe3D

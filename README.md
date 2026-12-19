@@ -30,7 +30,7 @@
 
 ### Opción A — Instalador / Portable para Windows (`.exe`) *(Recomendado — no requiere Node.js)*
 1. Entrá a la sección **[Releases](../../releases)** de este repositorio.
-2. Descargá **`Ojo-F3nix-Setup-1.4.0.exe`** (instalador clásico) o **`Ojo-F3nix-Portable-1.4.0.exe`** (sin instalar).
+2. Descargá **`Ojo-F3nix-Setup-1.4.1.exe`** (instalador clásico) o **`Ojo-F3nix-Portable-1.4.1.exe`** (sin instalar).
 3. Hacé doble clic y listo. *(Si Windows SmartScreen muestra aviso por ser software independiente sin firma paga, hacé clic en **Más información → Ejecutar de todas formas**).*
 
 ### Opción B — Desde el código fuente con 1 clic (Windows / Mac / Linux)

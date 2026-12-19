@@ -245,7 +245,8 @@ export function Globe3D({
     });
     if (isCompactMobile) {
       const dpr = window.devicePixelRatio || 1;
-      viewer.resolutionScale = Math.min(1, 1.35 / dpr);
+      viewer.useBrowserRecommendedResolution = false;
+      viewer.resolutionScale = Math.min(dpr, 1.85);
     }
 
     viewer.scene.backgroundColor = Cesium.Color.fromCssColorString('#04070f');

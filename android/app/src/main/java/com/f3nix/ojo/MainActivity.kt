@@ -5,9 +5,13 @@ import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -114,23 +118,30 @@ class MainActivity : ComponentActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun createConfiguredWebView(): WebView {
+        if (BuildConfig.DEBUG) {
+            WebView.setWebContentsDebuggingEnabled(true)
+        }
+
         val assetLoader = WebViewAssetLoader.Builder()
             .setDomain("appassets.androidplatform.net")
             .addPathHandler("/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()
 
         val wv = WebView(this).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
             setBackgroundColor(AndroidColor.parseColor("#04070F"))
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
-                databaseEnabled = true
                 mediaPlaybackRequiresUserGesture = false
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 allowFileAccess = false
                 allowContentAccess = true
                 useWideViewPort = true
-                loadWithOverviewMode = true
+                loadWithOverviewMode = false
                 setSupportZoom(false)
                 builtInZoomControls = false
                 displayZoomControls = false
@@ -141,6 +152,12 @@ class MainActivity : ComponentActivity() {
 
             webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                    if (consoleMessage != null) {
+                        Log.d(
+                            "OjoF3nixWeb",
+                            "[${consoleMessage.messageLevel()}] ${consoleMessage.message()} (${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})"
+                        )
+                    }
                     return true
                 }
             }
@@ -152,7 +169,6 @@ class MainActivity : ComponentActivity() {
                 ): WebResourceResponse? {
                     val uri = request.url
                     if (uri.host == "appassets.androidplatform.net") {
-                        // Map `/` or `/index.html` to assets/www/...
                         val rawPath = uri.path ?: "/"
                         val mappedPath = if (rawPath == "/" || rawPath.isEmpty()) {
                             "/www/index.html"
@@ -162,9 +178,37 @@ class MainActivity : ComponentActivity() {
                             "/www$rawPath"
                         }
                         val mappedUri = uri.buildUpon().path(mappedPath).build()
-                        return assetLoader.shouldInterceptRequest(mappedUri)
+                        val resp = assetLoader.shouldInterceptRequest(mappedUri)
+                        if (resp == null) {
+                            Log.w("OjoF3nixWeb", "Asset 404: $mappedPath")
+                        }
+                        return resp
                     }
                     return null
+                }
+
+                override fun onReceivedError(
+                    view: WebView,
+                    request: WebResourceRequest,
+                    error: WebResourceError
+                ) {
+                    Log.e("OjoF3nixWeb", "Error ${error.errorCode}: ${error.description} on ${request.url}")
+                }
+
+                override fun onReceivedHttpError(
+                    view: WebView,
+                    request: WebResourceRequest,
+                    errorResponse: WebResourceResponse
+                ) {
+                    Log.w("OjoF3nixWeb", "HTTP ${errorResponse.statusCode} on ${request.url}")
+                }
+
+                override fun onRenderProcessGone(
+                    view: WebView,
+                    detail: RenderProcessGoneDetail
+                ): Boolean {
+                    Log.e("OjoF3nixWeb", "RenderProcessGone didCrash=${detail.didCrash()}")
+                    return false
                 }
 
                 override fun shouldOverrideUrlLoading(

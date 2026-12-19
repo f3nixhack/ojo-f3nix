@@ -21,8 +21,8 @@ export function WelcomeModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-      <div className="w-full max-w-xl rounded-2xl border border-cyan-500/40 bg-[#070d1b]/96 shadow-2xl overflow-hidden text-xs">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-4">
+      <div className="w-full max-w-xl max-h-[86vh] overflow-y-auto rounded-2xl border border-cyan-500/40 bg-[#070d1b]/98 shadow-2xl text-xs">
         <div className="px-5 py-4 border-b border-slate-800 bg-slate-950/80 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <span className="w-3 h-3 rounded-full bg-emerald-400 shadow-[0_0_12px_#34d399] animate-pulse" />
@@ -115,7 +115,7 @@ export function WelcomeModal({
               />
               No volver a mostrar al inicio
             </label>
-            <span className="font-mono text-[10px] text-slate-500">v1.3.0 · Stack $0</span>
+            <span className="font-mono text-[10px] text-slate-500">v1.4.1 · Stack $0</span>
           </div>
         </div>
       </div>
