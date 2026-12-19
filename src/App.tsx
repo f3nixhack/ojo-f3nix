@@ -10,6 +10,7 @@ import {
   Camera,
   ChevronLeft,
   ChevronRight,
+  Clock,
   CloudRain,
   Cpu,
   Crosshair,
@@ -35,14 +36,18 @@ import {
   Search,
   Server,
   Settings,
+  Share2,
   Shield,
   ShieldAlert,
+  ShieldCheck,
   Square,
   StickyNote,
   Sun,
   Trash2,
+  Tv,
   Upload,
   Video,
+  Wifi,
   WifiOff,
   Wrench,
   X,
@@ -60,6 +65,7 @@ import { UpdateModal } from './components/UpdateModal';
 import {
   auditShodanTarget,
   checkAppUpdate,
+  checkPhishingUrl,
   fetchCisaKev,
   fetchCyberThreats,
   fetchDotCameras,
@@ -67,23 +73,26 @@ import {
   fetchEonetEvents,
   fetchFlights,
   fetchGdeltEvents,
+  fetchGpsJamZones,
   fetchInternetOutages,
   fetchLandingPoints,
   fetchMilitaryFlights,
   fetchPointWeather,
   fetchRocketLaunches,
   fetchSatelliteTles,
+  fetchServiceStatus,
   fetchShipsAis,
   fetchSpaceWeather,
   fetchSubdomainMap,
   fetchSubmarineCables,
+  fetchTorNodes,
   fetchWeatherRadarMeta,
   fetchWindyCameras,
   fetchWorldWeather,
   searchWorldPlaces,
   sendTelegramAlert,
 } from './lib/api';
-import { haversineKm, parseTleText, propagateSatelliteAt, type ParsedTle } from './lib/geo';
+import { haversineKm, parseTleText, predictIssPasses, propagateSatelliteAt, type ParsedTle } from './lib/geo';
 import { parseNmapXml } from './lib/nmapParser';
 import {
   fetchSupabaseAssets,
@@ -113,24 +122,29 @@ import type {
   FlyToTarget,
   GdeltNewsEvent,
   GeofenceZone,
+  GpsJamZone,
   IntegrationSettings,
   InternetOutage,
+  IssPassPrediction,
   LandingPointEntity,
   LayerKey,
   MonitoredAsset,
   NaturalEvent,
+  PhishingCheckResult,
   PlaceSearchResult,
   RadioStation,
   RocketLaunchEntity,
   RulerPoint,
   SatelliteEntity,
   SelectedEntity,
+  ServiceStatusItem,
   ShaderMode,
   ShipVessel,
   SocAlert,
   SpaceWeatherData,
   SubdomainNode,
   SubmarineCable,
+  TorNodeEntity,
   TrackTarget,
   WeatherStation,
 } from './types/geoeye';
@@ -248,6 +262,8 @@ export default function App() {
     buildings3d: false,
     geofences: true,
     customNotes: true,
+    torNodes: false,
+    gpsJam: false,
   });
 
   // Data stores
@@ -259,6 +275,17 @@ export default function App() {
   const [outages, setOutages] = useState<InternetOutage[]>([]);
   const [gdeltEvents, setGdeltEvents] = useState<GdeltNewsEvent[]>([]);
   const [cisaKev, setCisaKev] = useState<CisaKevItem[]>([]);
+  const [torNodes, setTorNodes] = useState<TorNodeEntity[]>([]);
+  const [gpsJamZones, setGpsJamZones] = useState<GpsJamZone[]>([]);
+  const [gpsJamDate, setGpsJamDate] = useState('');
+  const [serviceStatus, setServiceStatus] = useState<ServiceStatusItem[]>([]);
+  const [phishingInput, setPhishingInput] = useState('');
+  const [phishingResult, setPhishingResult] = useState<PhishingCheckResult | null>(null);
+  const [isCheckingPhishing, setIsCheckingPhishing] = useState(false);
+  const [issPasses, setIssPasses] = useState<IssPassPrediction[]>([]);
+  const [issPassLabel, setIssPassLabel] = useState('Buenos Aires');
+  const [tvMode, setTvMode] = useState(false);
+  const [nowTs, setNowTs] = useState(() => Date.now());
   const [ships, setShips] = useState<ShipVessel[]>([]);
   const [cables, setCables] = useState<SubmarineCable[]>([]);
   const [landingPoints, setLandingPoints] = useState<LandingPointEntity[]>([]);
@@ -415,10 +442,49 @@ export default function App() {
     setActiveRadio(null);
   }, []);
 
-  // Live UTC clock
+  // Live UTC + Local clock tick
   useEffect(() => {
-    const id = setInterval(() => setClockUtc(new Date().toISOString().slice(11, 19)), 1000);
+    const id = setInterval(() => {
+      const now = new Date();
+      setClockUtc(now.toISOString().slice(11, 19));
+      setNowTs(now.getTime());
+    }, 1000);
     return () => clearInterval(id);
+  }, []);
+
+  // Salir del Modo TV con tecla Escape
+  useEffect(() => {
+    if (!tvMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setTvMode(false);
+        setPatrolActive(false);
+        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [tvMode]);
+
+  // Leer enlace compartido (?lat=&lon=&alt=&shader=&cam=) al abrir Ojo F3nix
+  useEffect(() => {
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const qLat = Number(sp.get('lat'));
+      const qLon = Number(sp.get('lon'));
+      const qAlt = Number(sp.get('alt'));
+      const qShader = sp.get('shader') as ShaderMode | null;
+      if (qShader && ['standard', 'nvg', 'flir', 'crt'].includes(qShader)) {
+        setShaderMode(qShader);
+      }
+      if (Number.isFinite(qLat) && Number.isFinite(qLon) && sp.has('lat') && sp.has('lon')) {
+        const heightM = Number.isFinite(qAlt) && qAlt > 0 ? qAlt * 1000 : 180_000;
+        setTimeout(() => {
+          setFlyTo({ lat: qLat, lon: qLon, height: heightM, pitchDeg: -75, nonce: Date.now() });
+          fetchPointWeather(qLat, qLon).then((st) => st && setViewportWeather(st)).catch(() => {});
+        }, 1200);
+      }
+    } catch {}
   }, []);
 
   // Chequeo automático de actualizaciones en GitHub Releases (silencioso al abrir)
@@ -459,7 +525,7 @@ export default function App() {
   const refreshAllFeeds = useCallback(async (flightLat = -34.6037, flightLon = -58.3816) => {
     setIsRefreshingFeeds(true);
     try {
-      const [eqs, eonet, satRes, flRes, cableRes, threatRes, dotCamRes, newsRes, kevRes, swRes] = await Promise.all([
+      const [eqs, eonet, satRes, flRes, cableRes, threatRes, dotCamRes, newsRes, kevRes, swRes, svcRes] = await Promise.all([
         fetchEarthquakes().catch(() => []),
         fetchEonetEvents().catch(() => []),
         fetchSatelliteTles().catch(() => ({ tle: '', source: 'error' })),
@@ -470,6 +536,7 @@ export default function App() {
         fetchGdeltEvents().catch(() => ({ events: [], source: 'error' })),
         fetchCisaKev().catch(() => ({ items: [], total: 0 })),
         fetchSpaceWeather().catch(() => null),
+        fetchServiceStatus().catch(() => []),
       ]);
 
       setEarthquakes(eqs);
@@ -480,6 +547,7 @@ export default function App() {
       setGdeltEvents(newsRes.events);
       setCisaKev(kevRes.items);
       if (swRes) setSpaceWeather(swRes);
+      if (svcRes.length > 0) setServiceStatus(svcRes);
 
       if (dotCamRes.cameras.length > 0) {
         setCameras((prev) => {
@@ -507,6 +575,10 @@ export default function App() {
           .map((t) => propagateSatelliteAt(t, now, t.featured))
           .filter((s): s is SatelliteEntity => Boolean(s));
         setSatellites(propagated);
+        const issTle = parsed.find((t) => t.name.toUpperCase().includes('ISS'));
+        if (issTle) {
+          setIssPasses(predictIssPasses(issTle, flightLat, flightLon, 48, 4));
+        }
       }
     } finally {
       setIsRefreshingFeeds(false);
@@ -579,6 +651,32 @@ export default function App() {
       }).catch(() => {});
     }
   }, [activeLayers.spaceWeather, spaceWeather]);
+
+  useEffect(() => {
+    if (activeLayers.torNodes && torNodes.length === 0) {
+      fetchTorNodes().then(setTorNodes).catch(() => {});
+    }
+  }, [activeLayers.torNodes, torNodes.length]);
+
+  useEffect(() => {
+    if (activeLayers.gpsJam && gpsJamZones.length === 0) {
+      fetchGpsJamZones()
+        .then((r) => {
+          setGpsJamZones(r.zones);
+          setGpsJamDate(r.date);
+        })
+        .catch(() => {});
+    }
+  }, [activeLayers.gpsJam, gpsJamZones.length]);
+
+  // Cargar hora local + clima inicial de Buenos Aires al arrancar
+  useEffect(() => {
+    fetchPointWeather(-34.6037, -58.3816)
+      .then((st) => {
+        if (st) setViewportWeather(st);
+      })
+      .catch(() => {});
+  }, []);
 
   // Acumular rastros 3D de vuelos en tiempo real
   useEffect(() => {
@@ -683,13 +781,13 @@ export default function App() {
     };
   }, [refreshAllFeeds, activeLayers.military]);
 
-  // Auto-scan flights + live viewport weather on globe move
+  // Auto-scan flights + live viewport weather & exact local timezone on globe move
   const handleViewportMove = useCallback(
     (coords: { lat: number; lon: number; altKm: number }) => {
       const now = Date.now();
-      if (activeLayers.weatherRadar && coords.altKm < 3500) {
+      if (coords.altKm < 5500) {
         const wPrev = lastWeatherPtRef.current;
-        if (now - wPrev.ts > 4000 && haversineKm(wPrev.lat, wPrev.lon, coords.lat, coords.lon) > 40) {
+        if (now - wPrev.ts > 4500 && haversineKm(wPrev.lat, wPrev.lon, coords.lat, coords.lon) > 80) {
           lastWeatherPtRef.current = { lat: coords.lat, lon: coords.lon, ts: now };
           fetchPointWeather(coords.lat, coords.lon)
             .then((st) => {
@@ -1085,6 +1183,21 @@ export default function App() {
       });
     }
 
+    // 0d. Semáforo de Caídas de Servicios Globales (Cloudflare / GitHub / Discord / OpenAI / Vercel / Supabase / Reddit)
+    serviceStatus
+      .filter((s) => s.indicator !== 'none' && s.indicator !== 'unknown')
+      .forEach((s) => {
+        list.push({
+          id: `svc-${s.id}`,
+          severity: s.indicator === 'critical' ? 'critical' : s.indicator === 'major' ? 'high' : 'medium',
+          category: 'service-outage',
+          title: `Incidente en ${s.name}: ${s.statusEs}`,
+          detail: s.descriptionEs,
+          url: s.url,
+          timestamp: s.updatedAt,
+        });
+      });
+
     // 1. SSL expiring soon & critical CVEs / Diff / Reputación on monitored assets
     assets.forEach((a) => {
       if (a.reputation?.listed || (a.reputation?.kevCves && a.reputation.kevCves.length > 0)) {
@@ -1321,8 +1434,8 @@ export default function App() {
         });
       });
 
-    return list.slice(0, 75);
-  }, [assets, earthquakes, cables, outages, geofences, eonetEvents, flights, militaryFlights, threats, gdeltEvents, cisaKev, spaceWeather]);
+    return list.slice(0, 80);
+  }, [assets, earthquakes, cables, outages, geofences, eonetEvents, flights, militaryFlights, threats, gdeltEvents, cisaKev, spaceWeather, serviceStatus]);
 
   // Auto-send critical geofence/SSL alerts to Telegram if enabled
   useEffect(() => {
@@ -1473,6 +1586,104 @@ export default function App() {
       .slice(0, 8);
   }, [flightSearchQuery, flights, militaryFlights]);
 
+  // Verificador de Phishing / Malware (URLhaus + OpenPhish + Blocklist)
+  const handleCheckPhishing = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!phishingInput.trim()) return;
+      setIsCheckingPhishing(true);
+      try {
+        const res = await checkPhishingUrl(phishingInput);
+        setPhishingResult(res);
+        showToast(
+          res.verdict === 'malicious'
+            ? `🚨 ${res.domain}: Phishing/Malware detectado`
+            : res.verdict === 'suspicious'
+              ? `⚠️ ${res.domain}: Patrón sospechoso`
+              : `✓ ${res.domain}: Limpio en OpenPhish y URLhaus`,
+          res.verdict === 'malicious' ? 'err' : res.verdict === 'suspicious' ? 'info' : 'ok',
+        );
+      } catch (err) {
+        showToast((err as Error).message, 'err');
+      } finally {
+        setIsCheckingPhishing(false);
+      }
+    },
+    [phishingInput, showToast],
+  );
+
+  // Recalcular próximos pasos de la ISS en el punto actual
+  const handleCalcIssPassesHere = useCallback(
+    (lat = cursorCoords.lat, lon = cursorCoords.lon, label = `${lat.toFixed(2)}°, ${lon.toFixed(2)}°`) => {
+      const issTle = parsedTlesRef.current.find((t) => t.name.toUpperCase().includes('ISS'));
+      if (!issTle) {
+        showToast('Esperá unos segundos a que carguen los satélites CelesTrak.', 'info');
+        return;
+      }
+      const list = predictIssPasses(issTle, lat, lon, 48, 4);
+      setIssPasses(list);
+      setIssPassLabel(label);
+      showToast(`Calculados ${list.length} próximos pasos de la ISS sobre ${label}`, 'ok');
+    },
+    [cursorCoords.lat, cursorCoords.lon, showToast],
+  );
+
+  // Botón Compartir Vista (link directo con coordenadas y filtro)
+  const handleShareView = useCallback(async () => {
+    const base =
+      window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
+        ? 'https://ojo-f3nix-kvpr.vercel.app'
+        : window.location.origin;
+    const params = new URLSearchParams({
+      lat: cursorCoords.lat.toFixed(4),
+      lon: cursorCoords.lon.toFixed(4),
+      alt: String(Math.max(10, Math.round(cursorCoords.altKm))),
+      shader: shaderMode,
+    });
+    const shareUrl = `${base}/?${params.toString()}`;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      showToast('🔗 Link directo copiado al portapapeles (listo para WhatsApp/Telegram)', 'ok');
+    } catch {
+      window.prompt('Copiá este enlace directo para compartir tu vista:', shareUrl);
+    }
+  }, [cursorCoords.lat, cursorCoords.lon, cursorCoords.altKm, shaderMode, showToast]);
+
+  // Modo TV / Segundo Monitor con Ticker en Español
+  const handleToggleTvMode = useCallback(() => {
+    setTvMode((prev) => {
+      const next = !prev;
+      if (next) {
+        setPatrolActive(true);
+        document.documentElement.requestFullscreen?.().catch(() => {});
+        showToast('📺 Modo TV activado (presioná Esc o el botón superior para salir)', 'ok');
+      } else {
+        setPatrolActive(false);
+        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      }
+      return next;
+    });
+  }, [showToast]);
+
+  // Hora local exacta del lugar que estás mirando (calculada cada segundo)
+  const localPlaceClock = useMemo(() => {
+    const offsetSec =
+      typeof viewportWeather?.utcOffsetSeconds === 'number'
+        ? viewportWeather.utcOffsetSeconds
+        : Math.round(cursorCoords.lon / 15) * 3600;
+    const d = new Date(nowTs + offsetSec * 1000);
+    const hh = String(d.getUTCHours()).padStart(2, '0');
+    const mm = String(d.getUTCMinutes()).padStart(2, '0');
+    const sign = offsetSec >= 0 ? '+' : '-';
+    const hrs = Math.round(Math.abs(offsetSec) / 3600);
+    return {
+      time: `${hh}:${mm}`,
+      tzShort: `UTC${sign}${hrs}`,
+      sunrise: viewportWeather?.sunrise ?? null,
+      sunset: viewportWeather?.sunset ?? null,
+    };
+  }, [nowTs, viewportWeather, cursorCoords.lon]);
+
   // Layer presets for instant clean viewing (ZERO overlap!)
   const applyLayerPreset = (preset: 'base' | 'airsea' | 'cyber' | 'clear') => {
     const allOff: Record<LayerKey, boolean> = {
@@ -1498,6 +1709,8 @@ export default function App() {
       buildings3d: false,
       geofences: false,
       customNotes: false,
+      torNodes: false,
+      gpsJam: false,
     };
     if (preset === 'clear') {
       setActiveLayers(allOff);
@@ -1554,6 +1767,7 @@ export default function App() {
           { key: 'outages' as LayerKey, label: 'Cortes Internet (IODA)', desc: 'Apagones BGP globales', count: outages.length, color: 'text-red-400', icon: WifiOff },
           { key: 'cables' as LayerKey, label: 'Cables Submarinos', desc: 'TeleGeography fibra', count: cables.length, color: 'text-sky-300', icon: Cable },
           { key: 'landingPoints' as LayerKey, label: 'Estaciones Cable & IXP', desc: 'Las Toninas, CABASE, DE-CIX', count: landingPoints.length, color: 'text-purple-300', icon: Server },
+          { key: 'torNodes' as LayerKey, label: 'Nodos de Salida Tor', desc: 'Relays Onionoo en vivo', count: torNodes.length, color: 'text-purple-400', icon: ShieldAlert },
           { key: 'gdelt' as LayerKey, label: 'Noticias Ciber y Mundo', desc: 'INCIBE, Segu-Info, Hispasec, BBC', count: gdeltEvents.length, color: 'text-pink-400', icon: Newspaper },
         ],
       },
@@ -1563,6 +1777,7 @@ export default function App() {
           { key: 'flights' as LayerKey, label: 'Vuelos ADS-B Civiles', desc: settings.autoScanFlights ? 'Auto-scan al mover' : 'adsb.lol / OpenSky', count: flights.length, color: 'text-sky-400', icon: Plane },
           { key: 'flightTrails' as LayerKey, label: 'Rastros 3D de Vuelos', desc: 'Estelas de trayectoria viva', count: Object.keys(flightTrails).length, color: 'text-cyan-300', icon: Route },
           { key: 'military' as LayerKey, label: 'Vuelos Militares / Gob', desc: 'adsb.lol/v2/mil público', count: militaryFlights.length, color: 'text-amber-400', icon: Plane },
+          { key: 'gpsJam' as LayerKey, label: 'Interferencia GPS (GPSJam)', desc: gpsJamDate ? `Hexágonos H3 (${gpsJamDate})` : 'Jamming / Spoofing GPS', count: gpsJamZones.length, color: 'text-rose-400', icon: Radio },
           { key: 'satellites' as LayerKey, label: 'Satélites (SGP4)', desc: 'CelesTrak en órbita', count: satellites.length, color: 'text-yellow-300', icon: Satellite },
           { key: 'launches' as LayerKey, label: 'Lanzamientos Cohetes', desc: 'SpaceX, NASA, ESA en vivo', count: launches.length, color: 'text-orange-400', icon: Rocket },
           { key: 'ships' as LayerKey, label: 'Barcos AIS en Vivo', desc: 'Digitraffic Marine AIS', count: ships.length, color: 'text-teal-400', icon: Anchor },
@@ -1595,10 +1810,13 @@ export default function App() {
       outages.length,
       cables.length,
       landingPoints.length,
+      torNodes.length,
       gdeltEvents.length,
       flights.length,
       flightTrails,
       militaryFlights.length,
+      gpsJamZones.length,
+      gpsJamDate,
       satellites.length,
       launches.length,
       ships.length,
@@ -1647,6 +1865,8 @@ export default function App() {
           spaceWeather={spaceWeather}
           flightTrails={flightTrails}
           customNotes={customNotes}
+          torNodes={torNodes}
+          gpsJamZones={gpsJamZones}
           satellites={satellites}
           flights={flights}
           militaryFlights={militaryFlights}
@@ -1707,7 +1927,69 @@ export default function App() {
         </div>
       )}
 
+      {/* MODO TV / SEGUNDO MONITOR OVERLAY */}
+      {tvMode && (
+        <>
+          <div className="pointer-events-none fixed top-3 left-3 right-3 z-40 flex items-center justify-between gap-2">
+            <div className="pointer-events-auto flex items-center gap-3 px-4 py-2 rounded-2xl border border-cyan-500/40 bg-[#050b18]/88 backdrop-blur-md shadow-2xl">
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_10px_#34d399] animate-pulse" />
+              <span className="text-xs font-bold tracking-widest text-white">OJO F3NIX · SALA DE OPERACIONES EN VIVO</span>
+              <span className="font-mono text-[11px] text-cyan-300">UTC {clockUtc}Z</span>
+              <span className="font-mono text-[11px] text-amber-200">
+                LOCAL {localPlaceClock.time} ({localPlaceClock.tzShort})
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleToggleTvMode}
+              className="pointer-events-auto inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/50 text-rose-100 text-xs font-bold backdrop-blur-md cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+              Salir Modo TV (Esc)
+            </button>
+          </div>
+
+          {/* Ticker deslizante continuo de alertas en español */}
+          <div className="fixed bottom-0 left-0 right-0 z-40 h-10 bg-[#040914]/92 border-t border-cyan-500/35 backdrop-blur-md flex items-center overflow-hidden">
+            <div className="shrink-0 h-full px-3 bg-cyan-500/20 border-r border-cyan-400/40 flex items-center gap-1.5 font-mono text-[11px] font-bold text-cyan-200">
+              <Bell className="w-3.5 h-3.5 text-amber-300" />
+              EN VIVO
+            </div>
+            <div className="flex-1 overflow-hidden">
+              <div className="animate-tv-ticker text-xs text-slate-200 gap-8 px-4">
+                {[...socAlerts.slice(0, 14), ...socAlerts.slice(0, 14)].map((al, idx) => (
+                  <span key={`${al.id}-${idx}`} className="inline-flex items-center gap-2">
+                    <span
+                      className={`px-1.5 py-0.5 rounded font-mono text-[9px] font-bold uppercase ${
+                        al.severity === 'critical'
+                          ? 'bg-rose-500/30 text-rose-200'
+                          : al.severity === 'high'
+                            ? 'bg-orange-500/30 text-orange-200'
+                            : 'bg-cyan-500/20 text-cyan-200'
+                      }`}
+                    >
+                      {al.category === 'cisa-kev'
+                        ? 'CISA KEV'
+                        : al.category === 'service-outage'
+                          ? 'SERVICIO'
+                          : al.category === 'space-weather'
+                            ? 'SOLAR'
+                            : al.category === 'earthquake' || al.category === 'cable-seismic'
+                              ? 'SISMO'
+                              : 'ALERTA'}
+                    </span>
+                    <span className="font-medium">{al.title}</span>
+                    <span className="text-slate-600">•</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+
       {/* TOP TACTICAL COMMAND BAR */}
+      {!tvMode && (
       <header className="pointer-events-none absolute top-3 left-3 right-3 z-30 flex flex-wrap lg:flex-nowrap items-center justify-between gap-2">
         {/* Brand + Shodan Quick Audit */}
         <div className="pointer-events-auto flex items-center gap-1.5 rounded-2xl border border-cyan-500/30 bg-[#060c19]/88 backdrop-blur-md px-2.5 py-1.5 shadow-xl shrink-0">
@@ -1863,6 +2145,7 @@ export default function App() {
           </button>
         </div>
       </header>
+      )}
 
       {/* TOAST */}
       {toast && (
@@ -1882,6 +2165,7 @@ export default function App() {
       )}
 
       {/* LEFT COLLAPSIBLE OPERATIONS DRAWER */}
+      {!tvMode && (
       <div className="pointer-events-none absolute top-[112px] lg:top-[64px] left-3 bottom-16 z-20 flex items-start gap-1.5">
         {drawerOpen && (
           <aside className="pointer-events-auto w-[312px] max-h-full flex flex-col rounded-2xl border border-slate-700/75 bg-[#060c19]/90 backdrop-blur-md shadow-2xl overflow-hidden text-xs">
@@ -1992,9 +2276,53 @@ export default function App() {
                 </>
               )}
 
-              {/* TAB 2: SHODAN + NMAP XML + SUBDOMINIOS */}
+              {/* TAB 2: SHODAN + PHISHING CHECK + NMAP XML */}
               {drawerTab === 'assets' && (
                 <>
+                  {/* Verificador de Phishing / Malware en Vivo (URLhaus + OpenPhish + Blocklist) */}
+                  <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2">
+                    <div className="inline-flex items-center gap-1.5 text-[10px] uppercase tracking-wider font-bold text-rose-300">
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                      Verificador Phishing / Malware
+                    </div>
+                    <form onSubmit={handleCheckPhishing} className="flex gap-1.5">
+                      <input
+                        value={phishingInput}
+                        onChange={(e) => setPhishingInput(e.target.value)}
+                        placeholder="Pegá URL o dominio sospechoso..."
+                        className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 font-mono text-[11px] text-slate-100"
+                      />
+                      <button
+                        type="submit"
+                        disabled={isCheckingPhishing || !phishingInput.trim()}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        {isCheckingPhishing ? '...' : 'Chequear'}
+                      </button>
+                    </form>
+                    {phishingResult && (
+                      <div
+                        className={`p-2 rounded-lg border text-[10.5px] space-y-1 ${
+                          phishingResult.verdict === 'malicious'
+                            ? 'bg-rose-950/60 border-rose-500/50 text-rose-200'
+                            : phishingResult.verdict === 'suspicious'
+                              ? 'bg-amber-950/50 border-amber-500/50 text-amber-200'
+                              : 'bg-emerald-950/40 border-emerald-500/40 text-emerald-200'
+                        }`}
+                      >
+                        <div className="font-bold">{phishingResult.verdictEs}</div>
+                        <div className="font-mono text-[9.5px] text-slate-300">
+                          {phishingResult.domain}
+                          {phishingResult.ip ? ` (${phishingResult.ip})` : ''}
+                          {phishingResult.isTorExit ? ' · 🧅 Nodo Tor' : ''}
+                        </div>
+                        {phishingResult.sources.length > 0 && (
+                          <div className="text-[9.5px] opacity-90">{phishingResult.sources.join(' · ')}</div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
                   <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2">
                     <div className="text-[10px] uppercase tracking-wider font-semibold text-slate-400">
                       Auditoría Rápida (Shodan + RDAP + DNS + TLS)
@@ -2156,6 +2484,7 @@ export default function App() {
                                   if (st) setViewportWeather(st);
                                 })
                                 .catch(() => {});
+                              handleCalcIssPassesHere(pl.lat, pl.lon, pl.name.split(',')[0]);
                               showToast(`Volando a ${pl.name.split(',')[0]}`, 'ok');
                             }}
                             className="w-full text-left px-2 py-1 rounded bg-slate-950/90 hover:bg-cyan-500/15 border border-slate-800 hover:border-cyan-400/40 cursor-pointer"
@@ -2168,7 +2497,7 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* Acciones Rápidas: Radio, Modo Patrulla, Captura PNG */}
+                  {/* Acciones Rápidas: Radio, Patrulla, Captura, Compartir, Modo TV */}
                   <div className="grid grid-cols-3 gap-1.5">
                     <button
                       type="button"
@@ -2217,6 +2546,115 @@ export default function App() {
                       <Camera className="w-4 h-4 text-emerald-400" />
                       Captura PNG
                     </button>
+                    <button
+                      type="button"
+                      onClick={handleShareView}
+                      className="col-span-2 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/40 text-cyan-200 text-[10.5px] font-semibold cursor-pointer"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      Compartir Vista (Link)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleTvMode}
+                      className="flex items-center justify-center gap-1 py-1.5 px-2 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/45 text-indigo-200 text-[10.5px] font-semibold cursor-pointer"
+                      title="Ocultar paneles y mostrar ticker continuo para TV o segundo monitor"
+                    >
+                      <Tv className="w-3.5 h-3.5" />
+                      Modo TV
+                    </button>
+                  </div>
+
+                  {/* Semáforo de Caídas Globales (Cloudflare, GitHub, Discord, OpenAI, Vercel, Supabase, Reddit) */}
+                  <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1.5 font-bold text-cyan-300">
+                        <Wifi className="w-3.5 h-3.5" />
+                        Semáforo de Caídas
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          fetchServiceStatus().then((list) => {
+                            if (list.length > 0) setServiceStatus(list);
+                            showToast('Estado de servicios actualizado', 'ok');
+                          });
+                        }}
+                        className="text-[10px] text-slate-400 hover:text-cyan-300 cursor-pointer"
+                        title="Actualizar estado"
+                      >
+                        Refrescar
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1">
+                      {serviceStatus.map((svc) => (
+                        <a
+                          key={svc.id}
+                          href={svc.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg bg-slate-950/90 border border-slate-800 hover:border-slate-600 text-[10px]"
+                          title={`${svc.name}: ${svc.descriptionEs}`}
+                        >
+                          <span className="truncate text-slate-200">{svc.name}</span>
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              svc.indicator === 'none'
+                                ? 'bg-emerald-400'
+                                : svc.indicator === 'minor'
+                                  ? 'bg-amber-400 animate-pulse'
+                                  : svc.indicator === 'major' || svc.indicator === 'critical'
+                                    ? 'bg-rose-500 animate-pulse'
+                                    : 'bg-slate-500'
+                            }`}
+                          />
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Próximos Pasos de la ISS sobre tu Ciudad (cálculo local satellite.js) */}
+                  <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="inline-flex items-center gap-1.5 font-bold text-amber-300 truncate">
+                        <Satellite className="w-3.5 h-3.5 shrink-0" />
+                        Pasos ISS · {issPassLabel}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCalcIssPassesHere()}
+                        className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-amber-200 hover:bg-amber-500/25 cursor-pointer shrink-0"
+                      >
+                        Aquí
+                      </button>
+                    </div>
+                    {issPasses.length === 0 ? (
+                      <div className="text-[10px] text-slate-400">
+                        Tocá &quot;Aquí&quot; para calcular cuándo pasa la Estación Espacial Internacional sobre este punto.
+                      </div>
+                    ) : (
+                      <div className="space-y-1">
+                        {issPasses.slice(0, 3).map((p, i) => (
+                          <div
+                            key={`${p.startTime}-${i}`}
+                            className="px-2 py-1 rounded-lg bg-slate-950/90 border border-slate-800 text-[10px]"
+                          >
+                            <div className="flex items-center justify-between font-mono text-amber-200">
+                              <span>
+                                {new Date(p.startTime).toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' })}{' '}
+                                {new Date(p.startTime).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}
+                              </span>
+                              <span>
+                                Máx {p.maxElevationDeg}° · {p.durationMin} min
+                              </span>
+                            </div>
+                            <div className="text-[9.5px] text-slate-400">
+                              {p.directionEs} · {p.visibilityEs}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   {/* Clima Espacial NOAA SWPC (resumen en vivo) */}
@@ -2516,9 +2954,10 @@ export default function App() {
           {drawerOpen ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
         </button>
       </div>
+      )}
 
       {/* RIGHT FLOATING DOCK: TABBED INSPECTOR + CORRELATION */}
-      {(selected || correlation) && (
+      {!tvMode && (selected || correlation) && (
         <div className="pointer-events-none absolute top-[112px] lg:top-[64px] right-3 bottom-24 z-20 flex flex-col items-end gap-2">
           {selected && correlation && (
             <div className="pointer-events-auto w-[340px] max-w-[calc(100vw-24px)] grid grid-cols-2 gap-1 p-1 rounded-xl border border-slate-700/80 bg-[#060c19]/92 backdrop-blur-md text-[11px] font-semibold shadow-lg">
@@ -2600,17 +3039,24 @@ export default function App() {
       )}
 
       {/* BOTTOM TACTICAL DOCK */}
+      {!tvMode && (
       <footer className="pointer-events-none absolute bottom-3 left-3 right-3 z-20 flex flex-wrap items-end justify-between gap-2">
-        <div className="pointer-events-auto flex items-center gap-3 px-3 py-1.5 rounded-xl border border-slate-700/75 bg-[#060c19]/88 backdrop-blur-md font-mono text-[11px] text-slate-300 shadow-lg">
+        <div className="pointer-events-auto flex items-center gap-2.5 px-3 py-1.5 rounded-xl border border-slate-700/75 bg-[#060c19]/88 backdrop-blur-md font-mono text-[11px] text-slate-300 shadow-lg">
           <span className="text-cyan-300 font-semibold">UTC {clockUtc}Z</span>
           <span className="text-slate-600">|</span>
+          <span className="inline-flex items-center gap-1 text-amber-200" title="Hora local exacta del lugar que estás mirando">
+            <Clock className="w-3 h-3 text-amber-300" />
+            <strong>{localPlaceClock.time}</strong>
+            <span className="text-[9.5px] text-slate-400 hidden xl:inline">{localPlaceClock.tzShort}</span>
+          </span>
+          <span className="text-slate-600">|</span>
           <span>
-            LAT <strong className="text-white">{cursorCoords.lat.toFixed(3)}°</strong>
+            LAT <strong className="text-white">{cursorCoords.lat.toFixed(2)}°</strong>
           </span>
           <span>
-            LON <strong className="text-white">{cursorCoords.lon.toFixed(3)}°</strong>
+            LON <strong className="text-white">{cursorCoords.lon.toFixed(2)}°</strong>
           </span>
-          <span className="hidden sm:inline">
+          <span className="hidden md:inline">
             ALT <strong className="text-emerald-300">{Math.round(cursorCoords.altKm).toLocaleString()} km</strong>
           </span>
         </div>
@@ -2733,6 +3179,7 @@ export default function App() {
           )}
         </div>
       </footer>
+      )}
 
       {/* MODALS */}
       <OpsWallModal

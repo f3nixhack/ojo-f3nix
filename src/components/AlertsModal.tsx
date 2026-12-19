@@ -39,6 +39,7 @@ function catLabelEs(cat: SocAlert['category']): string {
     military: 'Aviación',
     eonet: 'Clima / Desastre',
     'space-weather': 'Clima Espacial',
+    'service-outage': 'Caída Servicio',
     outage: 'Red / Internet',
     geofence: 'Geocerca',
   };
@@ -74,7 +75,7 @@ export function AlertsModal({
     if (g === 'quakes') return a.category === 'earthquake' || a.category === 'cable-seismic';
     if (g === 'air') return a.category === 'military';
     if (g === 'climate') return a.category === 'eonet' || a.category === 'space-weather';
-    if (g === 'net') return a.category === 'outage' || a.category === 'space-weather';
+    if (g === 'net') return a.category === 'outage' || a.category === 'space-weather' || a.category === 'service-outage';
     return a.category === 'geofence';
   };
 

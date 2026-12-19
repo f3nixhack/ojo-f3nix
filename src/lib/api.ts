@@ -8,17 +8,21 @@ import type {
   EarthquakeEvent,
   FlightAircraft,
   GdeltNewsEvent,
+  GpsJamZone,
   InternetOutage,
   LandingPointEntity,
   MonitoredAsset,
   NaturalEvent,
+  PhishingCheckResult,
   PlaceSearchResult,
   RadioStation,
   RocketLaunchEntity,
+  ServiceStatusItem,
   ShipVessel,
   SpaceWeatherData,
   SubdomainNode,
   SubmarineCable,
+  TorNodeEntity,
   WeatherStation,
 } from '../types/geoeye';
 
@@ -392,5 +396,45 @@ export async function checkAppUpdate(force = false): Promise<AppUpdateInfo | nul
     return (await res.json()) as AppUpdateInfo;
   } catch {
     return null;
+  }
+}
+
+export async function checkPhishingUrl(query: string): Promise<PhishingCheckResult> {
+  const res = await fetch(`/api/phishing-check?q=${encodeURIComponent(query.trim())}`);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Error verificando enlace/dominio.');
+  return data as PhishingCheckResult;
+}
+
+export async function fetchServiceStatus(): Promise<ServiceStatusItem[]> {
+  try {
+    const res = await fetch('/api/feeds/service-status');
+    if (!res.ok) return [];
+    const d = (await res.json()) as { services?: ServiceStatusItem[] };
+    return d.services ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchTorNodes(): Promise<TorNodeEntity[]> {
+  try {
+    const res = await fetch('/api/feeds/tor-nodes');
+    if (!res.ok) return [];
+    const d = (await res.json()) as { nodes?: TorNodeEntity[] };
+    return d.nodes ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchGpsJamZones(): Promise<{ zones: GpsJamZone[]; date: string }> {
+  try {
+    const res = await fetch('/api/feeds/gpsjam');
+    if (!res.ok) return { zones: [], date: '' };
+    const d = (await res.json()) as { zones?: GpsJamZone[]; date?: string };
+    return { zones: d.zones ?? [], date: d.date ?? '' };
+  } catch {
+    return { zones: [], date: '' };
   }
 }

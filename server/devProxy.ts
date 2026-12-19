@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import tls from 'node:tls';
+import { cellToBoundary, cellToLatLng } from 'h3-js';
 import { resolveCountryCoords, resolvePlaceFromText, translateCountryFragment } from './geoCentroids.js';
 
 const GITHUB_REPO = 'f3nixhack/ojo-f3nix';
@@ -548,6 +549,235 @@ async function getCisaKevSet(): Promise<Set<string>> {
   return set;
 }
 
+interface TorNodeRecord {
+  id: string;
+  nickname: string;
+  ip: string;
+  country: string;
+  countryCode: string;
+  asName: string;
+  bandwidthMbps: number;
+  lat: number;
+  lon: number;
+  flags: string[];
+}
+
+async function getTorExitData(): Promise<{ nodes: TorNodeRecord[]; ipSet: Set<string> }> {
+  const hit = getCached<{ nodes: TorNodeRecord[]; ipSet: Set<string> }>('feed:tor-exits');
+  if (hit) return hit;
+  const nodes: TorNodeRecord[] = [];
+  const ipSet = new Set<string>();
+  try {
+    const r = await fetchWithTimeout(
+      'https://onionoo.torproject.org/details?running=true&flag=Exit&order=-consensus_weight&limit=90&fields=nickname,fingerprint,or_addresses,exit_addresses,country,country_name,latitude,longitude,observed_bandwidth,flags,as_name',
+      {},
+      8000,
+    );
+    if (r.ok) {
+      const j = (await r.json()) as {
+        relays?: Array<{
+          nickname?: string;
+          fingerprint?: string;
+          or_addresses?: string[];
+          exit_addresses?: string[];
+          country?: string;
+          country_name?: string;
+          latitude?: number;
+          longitude?: number;
+          observed_bandwidth?: number;
+          flags?: string[];
+          as_name?: string;
+        }>;
+      };
+      for (const rel of j.relays ?? []) {
+        const rawIps: string[] = [];
+        for (const addr of [...(rel.exit_addresses ?? []), ...(rel.or_addresses ?? [])]) {
+          const m = addr.match(/^(\d{1,3}(?:\.\d{1,3}){3})/);
+          if (m) {
+            rawIps.push(m[1]);
+            ipSet.add(m[1]);
+          }
+        }
+        const primaryIp = rawIps[0] || '';
+        const cc = (rel.country || '??').toUpperCase();
+        let lat = typeof rel.latitude === 'number' ? rel.latitude : NaN;
+        let lon = typeof rel.longitude === 'number' ? rel.longitude : NaN;
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+          const fallback = resolveCountryCoords(cc);
+          if (fallback) {
+            lat = fallback[0] + (Math.random() - 0.5) * 1.4;
+            lon = fallback[1] + (Math.random() - 0.5) * 1.4;
+          }
+        }
+        if (Number.isFinite(lat) && Number.isFinite(lon) && primaryIp) {
+          nodes.push({
+            id: rel.fingerprint || `tor-${nodes.length}`,
+            nickname: rel.nickname || 'TorRelay',
+            ip: primaryIp,
+            country: translateCountryFragment(rel.country_name || cc),
+            countryCode: cc,
+            asName: rel.as_name || 'Red Tor',
+            bandwidthMbps: Math.round(((rel.observed_bandwidth || 0) * 8) / 1_000_000),
+            lat,
+            lon,
+            flags: Array.isArray(rel.flags) ? rel.flags : ['Exit'],
+          });
+        }
+      }
+    }
+  } catch {}
+  const data = { nodes, ipSet };
+  setCached('feed:tor-exits', data, 30 * 60 * 1000);
+  return data;
+}
+
+async function getPhishingMalwareSets(): Promise<{
+  openPhishUrls: Map<string, string>;
+  openPhishDomains: Set<string>;
+  urlhausDomains: Set<string>;
+  phishFilterDomains: Set<string>;
+}> {
+  const hit = getCached<{
+    openPhishUrls: Map<string, string>;
+    openPhishDomains: Set<string>;
+    urlhausDomains: Set<string>;
+    phishFilterDomains: Set<string>;
+  }>('rep:phish-malware-sets');
+  if (hit) return hit;
+
+  const openPhishUrls = new Map<string, string>();
+  const openPhishDomains = new Set<string>();
+  const urlhausDomains = new Set<string>();
+  const phishFilterDomains = new Set<string>();
+
+  const [opRes, uhRes, pfRes] = await Promise.all([
+    fetchWithTimeout('https://openphish.com/feed.txt', {}, 6000)
+      .catch(() => null)
+      .then((r) => (r && r.ok ? r : fetchWithTimeout('https://raw.githubusercontent.com/openphish/public_feed/refs/heads/main/feed.txt', {}, 6000).catch(() => null))),
+    fetchWithTimeout('https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-domains-online.txt', {}, 6500).catch(() => null),
+    fetchWithTimeout('https://malware-filter.gitlab.io/malware-filter/phishing-filter-domains.txt', {}, 6500).catch(() => null),
+  ]);
+
+  if (opRes && opRes.ok) {
+    const txt = await opRes.text();
+    for (const line of txt.split(/\r?\n/)) {
+      const u = line.trim();
+      if (!u || !u.startsWith('http')) continue;
+      try {
+        const host = new URL(u).hostname.toLowerCase();
+        openPhishDomains.add(host);
+        if (!openPhishUrls.has(host)) openPhishUrls.set(host, u);
+      } catch {}
+    }
+  }
+  if (uhRes && uhRes.ok) {
+    const txt = await uhRes.text();
+    for (const line of txt.split(/\r?\n/)) {
+      const d = line.trim().toLowerCase();
+      if (!d || d.startsWith('#') || d.startsWith('!')) continue;
+      urlhausDomains.add(d);
+    }
+  }
+  if (pfRes && pfRes.ok) {
+    const txt = await pfRes.text();
+    for (const line of txt.split(/\r?\n/)) {
+      const d = line.trim().toLowerCase();
+      if (!d || d.startsWith('#') || d.startsWith('!')) continue;
+      phishFilterDomains.add(d);
+    }
+  }
+
+  const bundle = { openPhishUrls, openPhishDomains, urlhausDomains, phishFilterDomains };
+  setCached('rep:phish-malware-sets', bundle, 30 * 60 * 1000);
+  return bundle;
+}
+
+async function handlePhishingCheck(rawInput: string, res: ServerResponse) {
+  const input = rawInput.trim();
+  if (!input) {
+    sendJson(res, 400, { error: 'Pegá una URL, dominio o IP para verificar.' });
+    return;
+  }
+
+  let domain = input;
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(input) ? input : `https://${input}`);
+    domain = parsed.hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    domain = input.replace(/^https?:\/\//i, '').split('/')[0].split(':')[0].toLowerCase().replace(/^www\./, '');
+  }
+
+  if (!domain) {
+    sendJson(res, 400, { error: 'Formato inválido. Probá con un dominio o URL (ej: ejemplo.com).' });
+    return;
+  }
+
+  const [sets, blocklistSet, torData] = await Promise.all([
+    getPhishingMalwareSets(),
+    getBlocklistIpSet(),
+    getTorExitData(),
+  ]);
+
+  let ip: string | null = IPV4_REGEX.test(domain) ? domain : null;
+  if (!ip && DOMAIN_REGEX.test(domain)) {
+    ip = await resolveDomain(domain).catch(() => null);
+  }
+
+  const sources: string[] = [];
+  let matchedUrl: string | null = null;
+
+  const checkDomainVariants = (set: Set<string>) =>
+    set.has(domain) || set.has(`www.${domain}`);
+
+  if (checkDomainVariants(sets.openPhishDomains)) {
+    sources.push('OpenPhish (Phishing activo hoy)');
+    matchedUrl = sets.openPhishUrls.get(domain) || sets.openPhishUrls.get(`www.${domain}`) || null;
+  }
+  if (checkDomainVariants(sets.urlhausDomains)) {
+    sources.push('URLhaus / abuse.ch (Distribución de Malware)');
+  }
+  if (checkDomainVariants(sets.phishFilterDomains)) {
+    sources.push('Phishing Domains Blocklist (Sitio fraudulento)');
+  }
+  if (ip && blocklistSet.has(ip)) {
+    sources.push('Blocklist.de / abuse.ch Feodo (IP atacante reportada)');
+  }
+
+  const isTorExit = Boolean(ip && torData.ipSet.has(ip));
+
+  const suspiciousReasons: string[] = [];
+  if (sources.length === 0) {
+    if (/(login|signin|verify|cuenta|banco|mercadopago|afip|paypal|appleid|whatsapp).*\.(xyz|top|tk|ml|ga|cf|gq|buzz|click|club|online)$/i.test(domain)) {
+      suspiciousReasons.push('Patrón típico de suplantación en dominio barato');
+    }
+    if ((domain.match(/-/g) || []).length >= 4) {
+      suspiciousReasons.push('Demasiados guiones en el dominio (patrón sospechoso)');
+    }
+  }
+
+  const verdict: 'safe' | 'suspicious' | 'malicious' =
+    sources.length > 0 ? 'malicious' : suspiciousReasons.length > 0 ? 'suspicious' : 'safe';
+
+  const verdictEs =
+    verdict === 'malicious'
+      ? 'PELIGRO: Phishing o Malware detectado en listas en vivo'
+      : verdict === 'suspicious'
+        ? 'PRECAUCIÓN: Dominio con señales sospechosas'
+        : 'SIN REPORTES: Limpio en OpenPhish, URLhaus y Blocklist';
+
+  sendJson(res, 200, {
+    input,
+    domain,
+    ip,
+    verdict,
+    verdictEs,
+    sources: sources.length > 0 ? sources : suspiciousReasons,
+    matchedUrl,
+    isTorExit,
+    checkedAt: new Date().toISOString(),
+  });
+}
+
 async function handleShodanAudit(targetParam: string, res: ServerResponse, req?: IncomingMessage): Promise<void> {
   let cleaned = targetParam
     .trim()
@@ -673,7 +903,7 @@ async function handleShodanAudit(targetParam: string, res: ServerResponse, req?:
     return;
   }
 
-  const [shodanRes, geoRes, sslInfo, rdap, dnsSecurity, httpHeaders, blocklistSet, kevSet] = await Promise.all([
+  const [shodanRes, geoRes, sslInfo, rdap, dnsSecurity, httpHeaders, blocklistSet, kevSet, torData] = await Promise.all([
     fetchWithTimeout(`https://internetdb.shodan.io/${encodeURIComponent(ip)}`, {}, 7000).catch(() => null),
     fetchWithTimeout(`https://ipwho.is/${encodeURIComponent(ip)}`, {}, 6000).catch(() => null),
     domain ? fetchSslInfo(domain) : Promise.resolve({ ssl_expires_at: null, ssl_issuer: null }),
@@ -682,6 +912,7 @@ async function handleShodanAudit(targetParam: string, res: ServerResponse, req?:
     domain ? fetchHttpSecurityHeaders(domain) : Promise.resolve(null),
     getBlocklistIpSet(),
     getCisaKevSet(),
+    getTorExitData(),
   ]);
 
   const shodanData =
@@ -715,7 +946,11 @@ async function handleShodanAudit(targetParam: string, res: ServerResponse, req?:
 
   const inBlocklist = blocklistSet.has(ip);
   const kevCves = cves.filter((c) => kevSet.has(c.toUpperCase()));
-  const repSources = inBlocklist ? ['Blocklist.de / abuse.ch'] : [];
+  const isTorExit = torData.ipSet.has(ip);
+  const repSources = [
+    ...(inBlocklist ? ['Blocklist.de / abuse.ch'] : []),
+    ...(isTorExit ? ['Nodo de Salida Tor'] : []),
+  ];
 
   const result = {
     target: cleaned,
@@ -744,6 +979,7 @@ async function handleShodanAudit(targetParam: string, res: ServerResponse, req?:
       listed: inBlocklist,
       sources: repSources,
       kevCves,
+      isTorExit,
     },
     source_tag: 'shodan',
   };
@@ -1990,7 +2226,7 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
       try {
         const [r, aqRes] = await Promise.all([
           fetchWithTimeout(
-            `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,surface_pressure&timezone=auto`,
+            `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,surface_pressure&daily=sunrise,sunset&forecast_days=1&timezone=auto`,
             {},
             6500,
           ),
@@ -2001,7 +2237,12 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
           ).catch(() => null),
         ]);
         if (r.ok) {
-          const j = (await r.json()) as { current?: Record<string, number | string> };
+          const j = (await r.json()) as {
+            timezone?: string;
+            utc_offset_seconds?: number;
+            current?: Record<string, number | string>;
+            daily?: { sunrise?: string[]; sunset?: string[] };
+          };
           const aqJson = aqRes && aqRes.ok ? ((await aqRes.json()) as { current?: Record<string, number> }) : null;
           const aqi = typeof aqJson?.current?.european_aqi === 'number' ? Math.round(aqJson.current.european_aqi) : null;
           const pm25 = typeof aqJson?.current?.pm2_5 === 'number' ? Number(aqJson.current.pm2_5.toFixed(1)) : null;
@@ -2043,6 +2284,10 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
             pm25,
             uvIndex,
             aqiLabelEs,
+            timezone: j.timezone || null,
+            utcOffsetSeconds: typeof j.utc_offset_seconds === 'number' ? j.utc_offset_seconds : null,
+            sunrise: j.daily?.sunrise?.[0]?.slice(11, 16) || null,
+            sunset: j.daily?.sunset?.[0]?.slice(11, 16) || null,
           };
           setCached(pKey, { station }, 5 * 60 * 1000);
           return sendJson(res, 200, { station });
@@ -2784,6 +3029,134 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
     return sendJson(res, 200, { results: [] });
   }
 
+  if (feed === 'service-status') {
+    const hit = getCached('feed:service-status');
+    if (hit) return sendJson(res, 200, hit);
+
+    const PROVIDERS = [
+      { id: 'cloudflare', name: 'Cloudflare', api: 'https://www.cloudflarestatus.com/api/v2/status.json', url: 'https://www.cloudflarestatus.com' },
+      { id: 'github', name: 'GitHub', api: 'https://www.githubstatus.com/api/v2/status.json', url: 'https://www.githubstatus.com' },
+      { id: 'discord', name: 'Discord', api: 'https://discordstatus.com/api/v2/status.json', url: 'https://discordstatus.com' },
+      { id: 'openai', name: 'OpenAI / ChatGPT', api: 'https://status.openai.com/api/v2/status.json', url: 'https://status.openai.com' },
+      { id: 'vercel', name: 'Vercel', api: 'https://www.vercel-status.com/api/v2/status.json', url: 'https://www.vercel-status.com' },
+      { id: 'supabase', name: 'Supabase', api: 'https://status.supabase.com/api/v2/status.json', url: 'https://status.supabase.com' },
+      { id: 'reddit', name: 'Reddit', api: 'https://www.redditstatus.com/api/v2/status.json', url: 'https://www.redditstatus.com' },
+    ];
+
+    const indicatorToEs = (ind: string): { statusEs: string; indicator: 'none' | 'minor' | 'major' | 'critical' | 'unknown' } => {
+      if (ind === 'none') return { indicator: 'none', statusEs: 'Operativo' };
+      if (ind === 'minor') return { indicator: 'minor', statusEs: 'Incidente menor' };
+      if (ind === 'major') return { indicator: 'major', statusEs: 'Caída parcial' };
+      if (ind === 'critical') return { indicator: 'critical', statusEs: 'Caída crítica' };
+      return { indicator: 'unknown', statusEs: 'Sin datos' };
+    };
+
+    const services = await Promise.all(
+      PROVIDERS.map(async (p) => {
+        try {
+          const r = await fetchWithTimeout(p.api, {}, 5000);
+          if (r.ok) {
+            const j = (await r.json()) as {
+              page?: { updated_at?: string };
+              status?: { indicator?: string; description?: string };
+            };
+            const ind = j.status?.indicator || 'unknown';
+            const mapped = indicatorToEs(ind);
+            const rawDesc = j.status?.description || '';
+            const descEs =
+              ind === 'none'
+                ? 'Todos los sistemas operativos'
+                : rawDesc
+                  ? await translateEnToEs(rawDesc)
+                  : mapped.statusEs;
+            return {
+              id: p.id,
+              name: p.name,
+              indicator: mapped.indicator,
+              statusEs: mapped.statusEs,
+              descriptionEs: descEs,
+              url: p.url,
+              updatedAt: j.page?.updated_at || new Date().toISOString(),
+            };
+          }
+        } catch {}
+        return {
+          id: p.id,
+          name: p.name,
+          indicator: 'unknown' as const,
+          statusEs: 'Sin respuesta',
+          descriptionEs: 'No se pudo consultar el estado oficial.',
+          url: p.url,
+          updatedAt: new Date().toISOString(),
+        };
+      }),
+    );
+
+    const payload = { services, updatedAt: new Date().toISOString() };
+    setCached('feed:service-status', payload, 2 * 60 * 1000);
+    return sendJson(res, 200, payload);
+  }
+
+  if (feed === 'tor-nodes') {
+    const data = await getTorExitData();
+    return sendJson(res, 200, { nodes: data.nodes, source: 'tor-onionoo' });
+  }
+
+  if (feed === 'gpsjam') {
+    const hit = getCached('feed:gpsjam');
+    if (hit) return sendJson(res, 200, hit);
+    try {
+      const mRes = await fetchWithTimeout('https://gpsjam.org/data/manifest.csv', {}, 7000);
+      if (mRes.ok) {
+        const mTxt = await mRes.text();
+        const mLines = mTxt.trim().split(/\r?\n/).filter(Boolean);
+        const lastRow = mLines[mLines.length - 1] || '';
+        const dateStr = lastRow.split(',')[0]?.trim();
+        if (dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+          const csvRes = await fetchWithTimeout(`https://gpsjam.org/data/${dateStr}-h3_4.csv`, {}, 9000);
+          if (csvRes.ok) {
+            const csv = await csvRes.text();
+            const candidates: Array<{ hex: string; good: number; bad: number; ratio: number }> = [];
+            const rows = csv.split(/\r?\n/);
+            for (let i = 1; i < rows.length; i++) {
+              const parts = rows[i].split(',');
+              if (parts.length < 3) continue;
+              const hex = parts[0].trim();
+              const good = Number(parts[1]);
+              const bad = Number(parts[2]);
+              const total = good + bad;
+              if (!hex || bad < 2 || total < 3) continue;
+              const ratio = bad / total;
+              if (ratio >= 0.1) {
+                candidates.push({ hex, good, bad, ratio });
+              }
+            }
+            candidates.sort((a, b) => b.ratio * Math.log(b.bad + 1) - a.ratio * Math.log(a.bad + 1));
+            const zones = candidates.slice(0, 180).map((c) => {
+              const [lat, lon] = cellToLatLng(c.hex);
+              const boundary = cellToBoundary(c.hex) as Array<[number, number]>;
+              return {
+                hex: c.hex,
+                lat,
+                lon,
+                boundary,
+                goodAircraft: c.good,
+                badAircraft: c.bad,
+                ratio: Number((c.ratio * 100).toFixed(1)),
+                level: c.ratio >= 0.3 ? ('high' as const) : ('medium' as const),
+                date: dateStr,
+              };
+            });
+            const payload = { zones, date: dateStr, source: 'gpsjam.org' };
+            setCached('feed:gpsjam', payload, 2 * 60 * 60 * 1000);
+            return sendJson(res, 200, payload);
+          }
+        }
+      }
+    } catch {}
+    return sendJson(res, 200, { zones: [], date: '', source: 'unavailable' });
+  }
+
   sendJson(res, 404, { error: `Feed desconocido: ${feed}` });
 }
 
@@ -2810,6 +3183,11 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
     }
     if (url.pathname === '/api/telegram-notify') {
       await handleTelegramNotify(req, res);
+      return true;
+    }
+    if (url.pathname === '/api/phishing-check') {
+      const q = url.searchParams.get('q') ?? '';
+      await handlePhishingCheck(q, res);
       return true;
     }
     if (url.pathname === '/api/app/update-check') {

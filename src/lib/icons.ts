@@ -152,3 +152,11 @@ export const CUSTOM_NOTE_ICON = svgToDataUri(`
     <line x1="12.5" y1="16" x2="16.5" y2="16" stroke="#fef08a" stroke-width="1.4"/>
   </svg>
 `);
+
+export const TOR_EXIT_ICON = svgToDataUri(`
+  <svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 28 28">
+    <circle cx="14" cy="14" r="11" fill="#2e1065" fill-opacity="0.9" stroke="#c084fc" stroke-width="1.8"/>
+    <circle cx="14" cy="14" r="7" fill="none" stroke="#a855f7" stroke-width="1.5"/>
+    <circle cx="14" cy="14" r="3.2" fill="#e9d5ff"/>
+  </svg>
+`);

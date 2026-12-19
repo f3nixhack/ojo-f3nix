@@ -1,5 +1,5 @@
 import * as satellite from 'satellite.js';
-import type { SatelliteEntity, SatelliteOrbitPoint } from '../types/geoeye';
+import type { IssPassPrediction, SatelliteEntity, SatelliteOrbitPoint } from '../types/geoeye';
 
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
@@ -186,5 +186,95 @@ export function propagateSatelliteAt(tle: ParsedTle, date: Date, includeOrbit = 
     };
   } catch {
     return null;
+  }
+}
+
+function azimuthToCardinalEs(deg: number): string {
+  const dirs = ['Norte', 'Noreste', 'Este', 'Sureste', 'Sur', 'Suroeste', 'Oeste', 'Noroeste'];
+  return dirs[Math.round((((deg % 360) + 360) % 360) / 45) % 8];
+}
+
+/**
+ * Predice los próximos pasos de la ISS (o cualquier satélite con TLE) sobre una coordenada (lat, lon)
+ * 100% local en el navegador con satellite.js (sin API key, $0).
+ */
+export function predictIssPasses(
+  tle: ParsedTle,
+  observerLat: number,
+  observerLon: number,
+  hoursAhead = 48,
+  maxPasses = 5,
+): IssPassPrediction[] {
+  try {
+    const satrec = satellite.twoline2satrec(tle.line1, tle.line2);
+    const observerGd = {
+      longitude: satellite.degreesToRadians(observerLon),
+      latitude: satellite.degreesToRadians(observerLat),
+      height: 0.05,
+    };
+
+    const nowMs = Date.now();
+    const totalMinutes = hoursAhead * 60;
+    const stepMs = 30_000; // pasos de 30s (rápido y preciso)
+    const minElevDeg = 10;
+
+    const passes: IssPassPrediction[] = [];
+    let inPass = false;
+    let startMs = 0;
+    let peakMs = 0;
+    let maxEl = 0;
+    let startAz = 0;
+    let endAz = 0;
+
+    for (let offset = 0; offset <= totalMinutes * 60_000; offset += stepMs) {
+      const t = nowMs + offset;
+      const d = new Date(t);
+      const pv = satellite.propagate(satrec, d);
+      if (!pv || !pv.position || typeof pv.position === 'boolean') continue;
+      const gmst = satellite.gstime(d);
+      const posEcf = satellite.eciToEcf(pv.position, gmst);
+      const look = satellite.ecfToLookAngles(observerGd, posEcf);
+      const elDeg = look.elevation * RAD2DEG;
+      const azDeg = look.azimuth * RAD2DEG;
+
+      if (elDeg >= minElevDeg) {
+        if (!inPass) {
+          inPass = true;
+          startMs = t;
+          peakMs = t;
+          maxEl = elDeg;
+          startAz = azDeg;
+          endAz = azDeg;
+        } else {
+          endAz = azDeg;
+          if (elDeg > maxEl) {
+            maxEl = elDeg;
+            peakMs = t;
+          }
+        }
+      } else if (inPass) {
+        inPass = false;
+        const durationMin = Math.max(1, Math.round((t - startMs) / 60_000));
+        const visibilityEs =
+          maxEl >= 50
+            ? 'Excelente (pasa casi por encima)'
+            : maxEl >= 25
+              ? 'Buena visibilidad'
+              : 'Baja en el horizonte';
+        passes.push({
+          startTime: new Date(startMs).toISOString(),
+          peakTime: new Date(peakMs).toISOString(),
+          endTime: new Date(t).toISOString(),
+          durationMin,
+          maxElevationDeg: Math.round(maxEl),
+          directionEs: `${azimuthToCardinalEs(startAz)} → ${azimuthToCardinalEs(endAz)}`,
+          visibilityEs,
+        });
+        if (passes.length >= maxPasses) break;
+      }
+    }
+    return passes;
+  } catch {
+    return [];
   }
 }

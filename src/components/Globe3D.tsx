@@ -11,6 +11,7 @@ import type {
   FlyToTarget,
   GdeltNewsEvent,
   GeofenceZone,
+  GpsJamZone,
   InternetOutage,
   LandingPointEntity,
   LayerKey,
@@ -25,6 +26,7 @@ import type {
   SpaceWeatherData,
   SubdomainNode,
   SubmarineCable,
+  TorNodeEntity,
   WeatherStation,
 } from '../types/geoeye';
 import { buildBallisticArc, buildCameraFrustumWedge, haversineKm } from '../lib/geo';
@@ -45,6 +47,7 @@ import {
   SHIP_ICON,
   SUBDOMAIN_ICON,
   THREAT_ORIGIN_ICON,
+  TOR_EXIT_ICON,
 } from '../lib/icons';
 
 interface Globe3DProps {
@@ -68,6 +71,8 @@ interface Globe3DProps {
   spaceWeather: SpaceWeatherData | null;
   flightTrails: Record<string, { isMilitary: boolean; points: Array<{ lat: number; lon: number; altM: number }> }>;
   customNotes: CustomNoteMarker[];
+  torNodes: TorNodeEntity[];
+  gpsJamZones: GpsJamZone[];
   satellites: SatelliteEntity[];
   flights: FlightAircraft[];
   militaryFlights: FlightAircraft[];
@@ -102,6 +107,8 @@ type DataSourceKey =
   | 'spaceWeather'
   | 'flightTrails'
   | 'customNotes'
+  | 'torNodes'
+  | 'gpsJam'
   | 'satellites'
   | 'flights'
   | 'military'
@@ -155,6 +162,8 @@ export function Globe3D({
   spaceWeather,
   flightTrails,
   customNotes,
+  torNodes,
+  gpsJamZones,
   satellites,
   flights,
   militaryFlights,
@@ -251,6 +260,8 @@ export function Globe3D({
       'spaceWeather',
       'flightTrails',
       'customNotes',
+      'torNodes',
+      'gpsJam',
       'satellites',
       'flights',
       'military',
@@ -493,6 +504,8 @@ export function Globe3D({
       'spaceWeather',
       'flightTrails',
       'customNotes',
+      'torNodes',
+      'gpsJam',
       'satellites',
       'flights',
       'military',
@@ -1358,6 +1371,64 @@ export function Globe3D({
       ent[META_PROP] = { kind: 'note', data: note };
     });
   }, [customNotes]);
+
+  // 29. Nodos de Salida Tor en Vivo (Onionoo)
+  useEffect(() => {
+    const ds = dataSourcesRef.current?.torNodes;
+    if (!ds) return;
+    ds.entities.removeAll();
+    torNodes.forEach((node) => {
+      const ent = ds.entities.add({
+        position: Cesium.Cartesian3.fromDegrees(node.lon, node.lat, 180),
+        billboard: {
+          image: TOR_EXIT_ICON,
+          width: 22,
+          height: 22,
+          disableDepthTestDistance: 80_000,
+        },
+        label: {
+          text: `TOR · ${node.nickname} (${node.bandwidthMbps} Mbps)`,
+          font: '600 9.5px "JetBrains Mono", monospace',
+          fillColor: Cesium.Color.fromCssColorString('#d8b4fe'),
+          showBackground: true,
+          backgroundColor: Cesium.Color.fromCssColorString('#1e0836').withAlpha(0.86),
+          backgroundPadding: new Cesium.Cartesian2(5, 2),
+          pixelOffset: new Cesium.Cartesian2(0, -18),
+          distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, 3_600_000),
+          disableDepthTestDistance: 80_000,
+        },
+      }) as Cesium.Entity & { [META_PROP]?: SelectedEntity };
+      ent[META_PROP] = { kind: 'tor', data: node };
+    });
+  }, [torNodes]);
+
+  // 30. Zonas de Interferencia / Jamming GPS (GPSJam H3 Hexágonos reales)
+  useEffect(() => {
+    const ds = dataSourcesRef.current?.gpsJam;
+    if (!ds) return;
+    ds.entities.removeAll();
+    const highCol = Cesium.Color.fromCssColorString('#ef4444');
+    const medCol = Cesium.Color.fromCssColorString('#f59e0b');
+    gpsJamZones.forEach((z) => {
+      if (!z.boundary || z.boundary.length < 3) return;
+      const flat: number[] = [];
+      z.boundary.forEach(([bLat, bLon]) => {
+        flat.push(bLon, bLat);
+      });
+      const col = z.level === 'high' ? highCol : medCol;
+      const ent = ds.entities.add({
+        polygon: {
+          hierarchy: Cesium.Cartesian3.fromDegreesArray(flat),
+          material: col.withAlpha(z.level === 'high' ? 0.34 : 0.22),
+          outline: true,
+          outlineColor: col.withAlpha(0.9),
+          outlineWidth: 1.5,
+          height: 400,
+        },
+      }) as Cesium.Entity & { [META_PROP]?: SelectedEntity };
+      ent[META_PROP] = { kind: 'gpsjam', data: z };
+    });
+  }, [gpsJamZones]);
 
   return (
     <div className={`relative w-full h-full ${interactionMode !== 'normal' ? 'cursor-crosshair' : ''}`}>

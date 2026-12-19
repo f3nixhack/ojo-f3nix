@@ -2,11 +2,19 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { handleApiRequest } from '../server/devProxy.js';
 
 function applyCdnCacheHeader(urlPath: string, res: ServerResponse) {
-  if (urlPath.startsWith('/api/telegram-notify') || urlPath.startsWith('/api/shodan-audit')) {
+  if (
+    urlPath.startsWith('/api/telegram-notify') ||
+    urlPath.startsWith('/api/shodan-audit') ||
+    urlPath.startsWith('/api/phishing-check')
+  ) {
     res.setHeader('Cache-Control', 'no-store');
     return;
   }
-  if (urlPath.startsWith('/api/feeds/cables') || urlPath.startsWith('/api/feeds/landing-points')) {
+  if (
+    urlPath.startsWith('/api/feeds/cables') ||
+    urlPath.startsWith('/api/feeds/landing-points') ||
+    urlPath.startsWith('/api/feeds/gpsjam')
+  ) {
     res.setHeader('Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=7200');
     return;
   }
@@ -15,6 +23,7 @@ function applyCdnCacheHeader(urlPath: string, res: ServerResponse) {
     urlPath.startsWith('/api/feeds/cisa-kev') ||
     urlPath.startsWith('/api/feeds/launches') ||
     urlPath.startsWith('/api/feeds/radios') ||
+    urlPath.startsWith('/api/feeds/tor-nodes') ||
     urlPath.startsWith('/api/app/update-check')
   ) {
     res.setHeader('Cache-Control', 'public, s-maxage=600, stale-while-revalidate=1200');

@@ -1,7 +1,7 @@
 {
   "name": "ojo-f3nix",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Ojo F3nix — Centro de Operaciones 3D, Ciberseguridad, Cámaras y Datos Mundiales en Vivo (100% Gratis)",
   "author": "f3nixhack",
   "license": "MIT",
@@ -37,11 +37,15 @@
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         },
         {
           "target": "portable",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ]
     },
@@ -62,6 +66,7 @@
     "@tensorflow-models/coco-ssd": "^2.2.3",
     "@tensorflow/tfjs": "^4.22.0",
     "cesium": "^1.127.0",
+    "h3-js": "^4.5.0",
     "hls.js": "^1.7.5",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",

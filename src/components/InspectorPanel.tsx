@@ -16,6 +16,7 @@ import {
   Pin,
   Plane,
   Radar,
+  Radio,
   RefreshCw,
   Rocket,
   Satellite,
@@ -199,6 +200,8 @@ export function InspectorPanel({
           {selected.kind === 'landing' && <Server className="w-4 h-4 text-purple-300 shrink-0" />}
           {selected.kind === 'launch' && <Rocket className="w-4 h-4 text-orange-400 shrink-0" />}
           {selected.kind === 'note' && <StickyNote className="w-4 h-4 text-yellow-300 shrink-0" />}
+          {selected.kind === 'tor' && <ShieldAlert className="w-4 h-4 text-purple-400 shrink-0" />}
+          {selected.kind === 'gpsjam' && <Radio className="w-4 h-4 text-rose-400 shrink-0" />}
           <span className="font-mono text-[11px] uppercase tracking-wider font-bold text-slate-200 truncate">
             {selected.kind === 'asset' && 'SHODAN INTERNETDB · ACTIVO'}
             {selected.kind === 'subdomain' && 'SUBDOMINIO · MAPA INFRA'}
@@ -219,6 +222,8 @@ export function InspectorPanel({
               (selected.data.kind === 'ixp' ? 'NODO IXP GLOBAL · INTERNET' : 'ESTACIÓN DE CABLE SUBMARINO')}
             {selected.kind === 'launch' && 'LANZAMIENTO ESPACIAL · EN VIVO'}
             {selected.kind === 'note' && 'NOTA TÁCTICA PROPIA'}
+            {selected.kind === 'tor' && 'NODO DE SALIDA TOR · EN VIVO'}
+            {selected.kind === 'gpsjam' && 'INTERFERENCIA GPS · GPSJAM'}
           </span>
         </div>
         <button
@@ -277,6 +282,11 @@ export function InspectorPanel({
                 {selected.data.reputation.kevCves.length > 0 && (
                   <div className="text-[10px] font-mono text-rose-100 bg-rose-500/25 border border-rose-400/40 rounded px-2 py-1">
                     🚨 CISA KEV (explotados hoy): {selected.data.reputation.kevCves.join(', ')}
+                  </div>
+                )}
+                {selected.data.reputation.isTorExit && (
+                  <div className="text-[10px] font-mono text-purple-100 bg-purple-500/30 border border-purple-400/45 rounded px-2 py-1">
+                    🧅 IP identificada como Nodo de Salida activo de la Red Tor
                   </div>
                 )}
               </div>
@@ -1130,6 +1140,12 @@ export function InspectorPanel({
                   </div>
                 </div>
               )}
+              {(selected.data.sunrise || selected.data.sunset) && (
+                <div className="col-span-2 p-2 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-between">
+                  <span className="text-[10px] text-amber-200">☀️ Amanecer {selected.data.sunrise || '--:--'}</span>
+                  <span className="text-[10px] text-indigo-300">🌙 Atardecer {selected.data.sunset || '--:--'}</span>
+                </div>
+              )}
             </div>
             <button
               onClick={() => onCorrelate(`Clima ${selected.data.city}`, selected.data.lat, selected.data.lon, 150)}
@@ -1282,6 +1298,95 @@ export function InspectorPanel({
                 </button>
               )}
             </div>
+          </>
+        )}
+
+        {/* TOR EXIT NODE */}
+        {selected.kind === 'tor' && (
+          <>
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-purple-200">🧅 {selected.data.nickname}</h3>
+                <span className="px-2 py-0.5 rounded bg-purple-500/20 border border-purple-400/45 font-mono text-[10px] text-purple-200 font-bold">
+                  {selected.data.bandwidthMbps} Mbps
+                </span>
+              </div>
+              <div className="font-mono text-[11px] text-cyan-300 mt-0.5">{selected.data.ip}</div>
+              <div className="text-[11px] text-slate-400">
+                {selected.data.country} ({selected.data.countryCode}) · {selected.data.asName}
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {selected.data.flags.slice(0, 6).map((fl) => (
+                <span
+                  key={fl}
+                  className="px-1.5 py-0.5 rounded bg-purple-950/70 border border-purple-500/40 font-mono text-[10px] text-purple-200"
+                >
+                  {fl}
+                </span>
+              ))}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                onClick={() => onAuditIp(selected.data.ip)}
+                disabled={isScanning}
+                className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyan-500/20 border border-cyan-400/45 text-cyan-200 font-semibold cursor-pointer"
+              >
+                <ShieldAlert className="w-3.5 h-3.5" />
+                Auditar Shodan
+              </button>
+              <button
+                onClick={() => onFlyTo(selected.data.lat, selected.data.lon, 180_000)}
+                className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:bg-slate-800 cursor-pointer"
+              >
+                <Crosshair className="w-3.5 h-3.5" />
+                Enfocar 3D
+              </button>
+            </div>
+          </>
+        )}
+
+        {/* GPS JAMMING ZONE */}
+        {selected.kind === 'gpsjam' && (
+          <>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-white">Zona de Interferencia GPS</h3>
+                <div className="font-mono text-[10px] text-slate-400">
+                  Celda H3 {selected.data.hex} · Registro {selected.data.date}
+                </div>
+              </div>
+              <span
+                className={`px-2 py-0.5 rounded border font-mono text-[10px] font-bold uppercase ${
+                  selected.data.level === 'high'
+                    ? 'bg-rose-500/25 border-rose-500/50 text-rose-200'
+                    : 'bg-amber-500/25 border-amber-500/50 text-amber-200'
+                }`}
+              >
+                {selected.data.level === 'high' ? 'ALTA' : 'MEDIA'} ({selected.data.ratio}%)
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2 font-mono text-center">
+              <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
+                <div className="text-[9px] text-slate-400">SEÑAL DEGRADADA</div>
+                <div className="text-sm font-bold text-rose-300">{selected.data.badAircraft} vuelos</div>
+              </div>
+              <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
+                <div className="text-[9px] text-slate-400">SEÑAL NORMAL</div>
+                <div className="text-sm font-bold text-emerald-300">{selected.data.goodAircraft} vuelos</div>
+              </div>
+            </div>
+            <p className="text-[11px] text-slate-300 bg-slate-900/75 p-2.5 rounded-lg border border-slate-800 leading-relaxed">
+              Porcentaje de aeronaves ADS-B que reportaron baja integridad de navegación (NIC/NACp) en este hexágono,
+              indicador real de jamming o spoofing GPS (fuente GPSJam.org).
+            </p>
+            <button
+              onClick={() => onCorrelate(`GPSJam ${selected.data.hex.slice(0, 8)}`, selected.data.lat, selected.data.lon, 300)}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/20 border border-cyan-400/45 text-cyan-200 font-semibold cursor-pointer"
+            >
+              <Radar className="w-3.5 h-3.5" />
+              Correlacionar con Vuelos y Noticias
+            </button>
           </>
         )}
       </div>

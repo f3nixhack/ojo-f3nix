@@ -23,7 +23,9 @@ export type LayerKey =
   | 'dayNight'
   | 'buildings3d'
   | 'geofences'
-  | 'customNotes';
+  | 'customNotes'
+  | 'torNodes'
+  | 'gpsJam';
 
 export type RiskLevel = 'low' | 'medium' | 'high' | 'critical';
 
@@ -85,6 +87,7 @@ export interface ReputationInfo {
   listed: boolean;
   sources: string[];
   kevCves: string[];
+  isTorExit?: boolean;
 }
 
 export interface MonitoredAsset {
@@ -356,6 +359,67 @@ export interface WeatherStation {
   pm25?: number | null;
   uvIndex?: number | null;
   aqiLabelEs?: string | null;
+  timezone?: string | null;
+  utcOffsetSeconds?: number | null;
+  sunrise?: string | null;
+  sunset?: string | null;
+}
+
+export interface PhishingCheckResult {
+  input: string;
+  domain: string;
+  ip: string | null;
+  verdict: 'safe' | 'suspicious' | 'malicious';
+  verdictEs: string;
+  sources: string[];
+  matchedUrl?: string | null;
+  isTorExit?: boolean;
+  checkedAt: string;
+}
+
+export interface ServiceStatusItem {
+  id: string;
+  name: string;
+  indicator: 'none' | 'minor' | 'major' | 'critical' | 'unknown';
+  statusEs: string;
+  descriptionEs: string;
+  url: string;
+  updatedAt: string;
+}
+
+export interface TorNodeEntity {
+  id: string;
+  nickname: string;
+  ip: string;
+  country: string;
+  countryCode: string;
+  asName: string;
+  bandwidthMbps: number;
+  lat: number;
+  lon: number;
+  flags: string[];
+}
+
+export interface GpsJamZone {
+  hex: string;
+  lat: number;
+  lon: number;
+  boundary: Array<[number, number]>;
+  goodAircraft: number;
+  badAircraft: number;
+  ratio: number;
+  level: 'medium' | 'high';
+  date: string;
+}
+
+export interface IssPassPrediction {
+  startTime: string;
+  peakTime: string;
+  endTime: string;
+  durationMin: number;
+  maxElevationDeg: number;
+  directionEs: string;
+  visibilityEs: string;
 }
 
 export interface NaturalEvent {
@@ -397,7 +461,8 @@ export interface SocAlert {
     | 'threat'
     | 'military'
     | 'eonet'
-    | 'space-weather';
+    | 'space-weather'
+    | 'service-outage';
   title: string;
   detail: string;
   lat?: number;
@@ -437,6 +502,8 @@ export type SelectedEntity =
   | { kind: 'landing'; data: LandingPointEntity }
   | { kind: 'launch'; data: RocketLaunchEntity }
   | { kind: 'note'; data: CustomNoteMarker }
+  | { kind: 'tor'; data: TorNodeEntity }
+  | { kind: 'gpsjam'; data: GpsJamZone }
   | { kind: 'cable'; data: SubmarineCable };
 
 export interface CorrelationMatch {

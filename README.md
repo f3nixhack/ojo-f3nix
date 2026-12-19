@@ -28,7 +28,7 @@
 
 ### Opción A — Instalador / Portable para Windows (`.exe`) *(Recomendado — no requiere Node.js)*
 1. Entrá a la sección **[Releases](../../releases)** de este repositorio.
-2. Descargá **`Ojo-F3nix-Setup-1.0.0.exe`** (instalador clásico) o **`Ojo-F3nix-Portable-1.0.0.exe`** (sin instalar).
+2. Descargá **`Ojo-F3nix-Setup-1.1.0.exe`** (instalador clásico) o **`Ojo-F3nix-Portable-1.1.0.exe`** (sin instalar).
 3. Hacé doble clic y listo. *(Si Windows SmartScreen muestra aviso por ser software independiente sin firma paga, hacé clic en **Más información → Ejecutar de todas formas**).*
 
 ### Opción B — Desde el código fuente con 1 clic (Windows / Mac / Linux)
@@ -52,6 +52,8 @@ npm run start
 ### Ciberseguridad & Red (100% pasivo y defensivo)
 - **Auditoría Shodan InternetDB + RDAP + DNS (SPF/DMARC) + Headers HTTP + TLS** (sin API key), incluyendo botón rápido **`Mi IP`** e importador de reportes propios **Nmap (`.xml`)**.
 - **Reputación IP & Vulnerabilidades Explotadas Hoy (`CISA KEV` + `Blocklist.de` + `abuse.ch`)**, traducidas al español.
+- **Verificador de Phishing / Malware en vivo** (`OpenPhish` + `URLhaus` + `Blocklist`) y **Nodos de Salida Tor** (`Onionoo`) en 3D.
+- **Semáforo de Caídas de Servicios Globales** en vivo (Cloudflare, GitHub, Discord, OpenAI, Vercel, Supabase y Reddit).
 - **Mapa 3D de Subdominios** (`crt.sh` + DoH) e **Informes Tácticos en Markdown (`.md`)** descargables.
 - **Cables Submarinos + Estaciones de Amarre & IXPs** (TeleGeography, incluyendo Las Toninas y CABASE), **Cortes BGP (Georgia Tech IODA)** y **Noticias de Ciberseguridad y Mundo en español** (INCIBE-CERT, Segu-Info, Hispasec, ESET, BBC Mundo, El País, France 24).
 
@@ -62,9 +64,9 @@ npm run start
 
 ### Espacio, Aviación, Clima & Herramientas
 - **Vuelos ADS-B civiles y militares públicos** (`adsb.lol`) con auto-escaneo al mover el mapa, buscador por Callsign, **Rastros 3D** y **Seguimiento en 3D (Camera Lock)**.
-- **Satélites SGP4 en vivo** (`CelesTrak` / ISS), **Próximos Lanzamientos Espaciales** (`Launch Library 2`), **Clima Espacial & Óvalo Auroral 3D** (`NOAA SWPC`) y **Barcos AIS** (`Digitraffic`).
-- **Clima Mundial + Calidad del Aire (AQI / PM2.5 / UV) + Precipitación NASA IMERG / RainViewer** + **Día/Noche solar real**, **Sismos USGS** e **Incendios/Tormentas NASA EONET**.
-- **Centro de Mando (`Útiles`)**: Buscador Global de Ciudades (OSM), **Radios en Vivo del Mundo**, **Modo Patrulla Automática**, **Regla 3D**, **Geocercas**, **Notas Propias** y **Captura Táctica PNG**.
+- **Satélites SGP4 en vivo** (`CelesTrak` / ISS) con **predictor de próximos pasos de la ISS sobre tu ciudad**, **Zonas de Interferencia GPS (`GPSJam` hexágonos H3)**, **Próximos Lanzamientos Espaciales** (`Launch Library 2`), **Clima Espacial & Óvalo Auroral 3D** (`NOAA SWPC`) y **Barcos AIS** (`Digitraffic`).
+- **Clima Mundial + Calidad del Aire (AQI / PM2.5 / UV) + Hora Local Exacta y Amanecer/Atardecer + Precipitación NASA IMERG / RainViewer** + **Día/Noche solar real**, **Sismos USGS** e **Incendios/Tormentas NASA EONET**.
+- **Centro de Mando (`Útiles`)**: Buscador Global de Ciudades (OSM), **Radios en Vivo del Mundo**, **Modo Patrulla Automática**, **Modo TV / Segundo Monitor con Ticker en Español**, **Botón Compartir Vista (Link Directo)**, **Regla 3D**, **Geocercas**, **Notas Propias** y **Captura Táctica PNG**.
 
 ---
 
