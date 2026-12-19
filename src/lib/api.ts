@@ -14,7 +14,9 @@ import type {
   KiwiSdrStation,
   LandingPointEntity,
   MarineConditions,
+  MarketSnapshot,
   MonitoredAsset,
+  MyLocationInfo,
   NaturalEvent,
   PhishingCheckResult,
   PlaceSearchResult,
@@ -473,4 +475,52 @@ export async function fetchMarinePoint(lat: number, lon: number): Promise<Marine
   } catch {
     return null;
   }
+}
+
+export async function fetchMarketsSnapshot(): Promise<MarketSnapshot | null> {
+  try {
+    const res = await fetch('/api/feeds/markets');
+    if (!res.ok) return null;
+    return (await res.json()) as MarketSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchMyLocation(): Promise<MyLocationInfo | null> {
+  try {
+    const res = await fetch('/api/feeds/my-location');
+    if (!res.ok) return null;
+    return (await res.json()) as MyLocationInfo;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Verificación 100% privada (k-Anonymity HaveIBeenPwned):
+ * Calcula SHA-1 localmente en tu navegador, envía SOLO los primeros 5 caracteres
+ * y compara el resto del hash en tu PC. Tu contraseña jamás sale de tu dispositivo.
+ */
+export async function checkPasswordPwnedLocal(password: string): Promise<{ pwned: boolean; count: number }> {
+  const bytes = new TextEncoder().encode(password);
+  const hashBuf = await crypto.subtle.digest('SHA-1', bytes);
+  const hex = Array.from(new Uint8Array(hashBuf))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+    .toUpperCase();
+  const prefix = hex.slice(0, 5);
+  const suffix = hex.slice(5);
+
+  const res = await fetch(`/api/pwned-range?prefix=${prefix}`);
+  if (!res.ok) throw new Error('No se pudo consultar HaveIBeenPwned en este momento.');
+  const body = await res.text();
+  for (const line of body.split(/\r?\n/)) {
+    const [lineSuffix, countStr] = line.trim().split(':');
+    if (lineSuffix?.toUpperCase() === suffix) {
+      const count = parseInt(countStr || '0', 10) || 0;
+      return { pwned: count > 0, count };
+    }
+  }
+  return { pwned: false, count: 0 };
 }

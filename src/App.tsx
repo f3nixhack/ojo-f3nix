@@ -14,10 +14,12 @@ import {
   CloudRain,
   Cpu,
   Crosshair,
+  DollarSign,
   Eye,
   Flame,
   GitBranch,
   Globe,
+  HelpCircle,
   Layers,
   LocateFixed,
   Map,
@@ -62,6 +64,9 @@ import { AlertsModal } from './components/AlertsModal';
 import { IntegrationsModal } from './components/IntegrationsModal';
 import { RadioModal } from './components/RadioModal';
 import { UpdateModal } from './components/UpdateModal';
+import { WelcomeModal } from './components/WelcomeModal';
+import { SecurityCheckModal } from './components/SecurityCheckModal';
+import { MyCityModal } from './components/MyCityModal';
 import {
   auditShodanTarget,
   checkAppUpdate,
@@ -78,7 +83,9 @@ import {
   fetchInternetOutages,
   fetchKiwiSdr,
   fetchLandingPoints,
+  fetchMarketsSnapshot,
   fetchMilitaryFlights,
+  fetchMyLocation,
   fetchPointWeather,
   fetchRocketLaunches,
   fetchSatelliteTles,
@@ -132,7 +139,9 @@ import type {
   KiwiSdrStation,
   LandingPointEntity,
   LayerKey,
+  MarketSnapshot,
   MonitoredAsset,
+  MyLocationInfo,
   NaturalEvent,
   PhishingCheckResult,
   PlaceSearchResult,
@@ -158,6 +167,7 @@ const LS_CAMERAS_KEY = 'geoeye_f3nix_cameras_v2';
 const LS_GEOFENCES_KEY = 'geoeye_f3nix_geofences_v1';
 const LS_SETTINGS_KEY = 'geoeye_f3nix_settings_v1';
 const LS_NOTES_KEY = 'geoeye_f3nix_notes_v1';
+const LS_WELCOME_KEY = 'ojo_f3nix_welcome_seen_v1';
 
 const DEFAULT_SETTINGS: IntegrationSettings = {
   telegramBotToken: '',
@@ -294,6 +304,24 @@ export default function App() {
   const [issPassLabel, setIssPassLabel] = useState('Buenos Aires');
   const [tvMode, setTvMode] = useState(false);
   const [nowTs, setNowTs] = useState(() => Date.now());
+  const [markets, setMarkets] = useState<MarketSnapshot | null>(null);
+  const [camFilter, setCamFilter] = useState<'all' | 'ar' | 'cities' | 'traffic' | 'space'>('all');
+  const [camZapping, setCamZapping] = useState(false);
+  const zapIdxRef = useRef(0);
+  const [quakeRegion, setQuakeRegion] = useState<'latam' | 'world'>('latam');
+  const [welcomeOpen, setWelcomeOpen] = useState<boolean>(() => {
+    try {
+      if (new URLSearchParams(window.location.search).has('lat')) return false;
+      return localStorage.getItem(LS_WELCOME_KEY) !== '1';
+    } catch {
+      return false;
+    }
+  });
+  const [securityCheckOpen, setSecurityCheckOpen] = useState(false);
+  const [myCityOpen, setMyCityOpen] = useState(false);
+  const [myCityLoading, setMyCityLoading] = useState(false);
+  const [myCityLoc, setMyCityLoc] = useState<MyLocationInfo | null>(null);
+  const [myCityWeather, setMyCityWeather] = useState<WeatherStation | null>(null);
   const [ships, setShips] = useState<ShipVessel[]>([]);
   const [cables, setCables] = useState<SubmarineCable[]>([]);
   const [landingPoints, setLandingPoints] = useState<LandingPointEntity[]>([]);
@@ -533,7 +561,7 @@ export default function App() {
   const refreshAllFeeds = useCallback(async (flightLat = -34.6037, flightLon = -58.3816) => {
     setIsRefreshingFeeds(true);
     try {
-      const [eqs, eonet, satRes, flRes, cableRes, threatRes, dotCamRes, newsRes, kevRes, swRes, svcRes] = await Promise.all([
+      const [eqs, eonet, satRes, flRes, cableRes, threatRes, dotCamRes, newsRes, kevRes, swRes, svcRes, mktRes] = await Promise.all([
         fetchEarthquakes().catch(() => []),
         fetchEonetEvents().catch(() => []),
         fetchSatelliteTles().catch(() => ({ tle: '', source: 'error' })),
@@ -545,6 +573,7 @@ export default function App() {
         fetchCisaKev().catch(() => ({ items: [], total: 0 })),
         fetchSpaceWeather().catch(() => null),
         fetchServiceStatus().catch(() => []),
+        fetchMarketsSnapshot().catch(() => null),
       ]);
 
       setEarthquakes(eqs);
@@ -556,6 +585,7 @@ export default function App() {
       setCisaKev(kevRes.items);
       if (swRes) setSpaceWeather(swRes);
       if (svcRes.length > 0) setServiceStatus(svcRes);
+      if (mktRes) setMarkets(mktRes);
 
       if (dotCamRes.cameras.length > 0) {
         setCameras((prev) => {
@@ -730,6 +760,108 @@ export default function App() {
       return next;
     });
   }, [flights, militaryFlights]);
+
+  // Modo Zapping Mundial de Cámaras (cambia cada 18s entre cámaras en vivo con cono 3D)
+  useEffect(() => {
+    if (!camZapping || cameras.length === 0) return;
+    const curated = cameras.filter(
+      (c) =>
+        c.stream_type === 'mp4' ||
+        c.stream_type === 'hls' ||
+        c.stream_type === 'youtube',
+    );
+    const pool = curated.length > 0 ? curated : cameras;
+    const visitCam = () => {
+      const cam = pool[zapIdxRef.current % pool.length];
+      zapIdxRef.current += 1;
+      if (!cam) return;
+      setActiveLayers((p) => ({ ...p, cameras: true }));
+      setSelected({ kind: 'camera', data: cam });
+      setRightTab('inspector');
+      triggerFlyTo(cam.lat, cam.lon, 8500, -55);
+    };
+    visitCam();
+    const id = setInterval(visitCam, 18_000);
+    return () => clearInterval(id);
+  }, [camZapping, cameras, triggerFlyTo]);
+
+  // Botón "Mi Ciudad": vuela a la ciudad del usuario y arma resumen personalizado en vivo
+  const handleOpenMyCity = useCallback(async () => {
+    setMyCityOpen(true);
+    setMyCityLoading(true);
+    try {
+      const loc = (await fetchMyLocation()) || {
+        city: 'Buenos Aires',
+        country: 'Argentina',
+        lat: -34.6037,
+        lon: -58.3816,
+        ip: null,
+      };
+      setMyCityLoc(loc);
+      triggerFlyTo(loc.lat, loc.lon, 110_000, -70);
+      lastFlightCenterRef.current = { lat: loc.lat, lon: loc.lon, ts: Date.now() };
+
+      const [wx, flRes] = await Promise.all([
+        fetchPointWeather(loc.lat, loc.lon).catch(() => null),
+        fetchFlights(loc.lat, loc.lon, 220).catch(() => ({ flights: [], source: 'error' })),
+      ]);
+      if (wx) {
+        const namedWx = { ...wx, city: loc.city, country: loc.country };
+        setMyCityWeather(namedWx);
+        setViewportWeather(namedWx);
+      }
+      if (flRes.flights.length > 0) setFlights(flRes.flights);
+
+      const issTle = parsedTlesRef.current.find((t) => t.name.toUpperCase().includes('ISS'));
+      if (issTle) {
+        setIssPasses(predictIssPasses(issTle, loc.lat, loc.lon, 48, 4));
+        setIssPassLabel(loc.city);
+      }
+    } finally {
+      setMyCityLoading(false);
+    }
+  }, [triggerFlyTo]);
+
+  // Sismo más cercano para Mi Ciudad
+  const nearestMyCityQuake = useMemo(() => {
+    if (!myCityLoc || earthquakes.length === 0) return null;
+    let best: { eq: EarthquakeEvent; distKm: number } | null = null;
+    for (const eq of earthquakes) {
+      const d = haversineKm(myCityLoc.lat, myCityLoc.lon, eq.lat, eq.lon);
+      if (!best || d < best.distKm) best = { eq, distKm: d };
+    }
+    return best && best.distKm <= 2500 ? best : null;
+  }, [myCityLoc, earthquakes]);
+
+  // Lista ordenada para "¿Tembló recién?" (Sudamérica/LatAm o Mundo)
+  const recentQuakesList = useMemo(() => {
+    const filtered =
+      quakeRegion === 'latam'
+        ? earthquakes.filter((e) => e.lat <= 33 && e.lat >= -58 && e.lon >= -118 && e.lon <= -34)
+        : earthquakes;
+    return [...filtered].sort((a, b) => b.time - a.time).slice(0, 6);
+  }, [earthquakes, quakeRegion]);
+
+  // Filtro amigable de cámaras por categoría
+  const filteredCameras = useMemo(() => {
+    if (camFilter === 'all') return cameras;
+    return cameras.filter((cam) => {
+      const text = `${cam.name} ${cam.city} ${cam.country} ${cam.description || ''}`.toLowerCase();
+      if (camFilter === 'ar') return /argentina|buenos aires|san bernardo|necochea|playa|beach|mar del plata|bariloche/i.test(text);
+      if (camFilter === 'space') return /iss|nasa|espacio|orbital|space/i.test(text);
+      if (camFilter === 'traffic') return /cctv|jamcam|dgt|dot|autopista|highway|i-|sr-|a-|wsdot|lta|tránsito/i.test(text);
+      return cam.stream_type === 'youtube' || /times square|shibuya|venecia|abbey|obelisco|ciudad/i.test(text);
+    });
+  }, [cameras, camFilter]);
+
+  const dismissWelcome = useCallback((dontShowAgain: boolean) => {
+    if (dontShowAgain) {
+      try {
+        localStorage.setItem(LS_WELCOME_KEY, '1');
+      } catch {}
+    }
+    setWelcomeOpen(false);
+  }, []);
 
   // Modo Patrulla Automática (Auto-Tour)
   useEffect(() => {
@@ -2307,6 +2439,15 @@ export default function App() {
               {/* TAB 2: SHODAN + PHISHING CHECK + NMAP XML */}
               {drawerTab === 'assets' && (
                 <>
+                  <button
+                    type="button"
+                    onClick={() => setSecurityCheckOpen(true)}
+                    className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/45 text-emerald-200 font-bold text-[11px] cursor-pointer"
+                  >
+                    <ShieldCheck className="w-4 h-4 text-emerald-300" />
+                    Centro &quot;¿Estoy Seguro?&quot; (Claves + Phishing)
+                  </button>
+
                   {/* Verificador de Phishing / Malware en Vivo (URLhaus + OpenPhish + Blocklist) */}
                   <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2">
                     <div className="inline-flex items-center gap-1.5 text-[10px] uppercase tracking-wider font-bold text-rose-300">
@@ -2419,16 +2560,65 @@ export default function App() {
                 </>
               )}
 
-              {/* TAB 3: CÁMARAS + WINDY */}
+              {/* TAB 3: CÁMARAS + FILTROS AMIGABLES + ZAPPING + WINDY */}
               {drawerTab === 'cameras' && (
                 <>
                   <div className="space-y-1.5">
-                    <button
-                      onClick={() => setOpsWallOpen(true)}
-                      className="w-full py-2 px-3 rounded-xl bg-purple-500/15 hover:bg-purple-500/25 border border-purple-400/40 text-purple-200 font-semibold text-[11px] cursor-pointer"
-                    >
-                      + Ops Wall / Agregar Mi CCTV (MediaMTX)
-                    </button>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        onClick={() => setOpsWallOpen(true)}
+                        className="py-1.5 px-2 rounded-xl bg-purple-500/15 hover:bg-purple-500/25 border border-purple-400/40 text-purple-200 font-semibold text-[10.5px] cursor-pointer"
+                      >
+                        + Ops Wall / Mi CCTV
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCamZapping((v) => {
+                            const next = !v;
+                            showToast(
+                              next ? '🌍 Zapping Mundial activado (salta cada 18s)' : 'Zapping de cámaras detenido',
+                              next ? 'ok' : 'info',
+                            );
+                            return next;
+                          });
+                        }}
+                        className={`py-1.5 px-2 rounded-xl border font-semibold text-[10.5px] cursor-pointer ${
+                          camZapping
+                            ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                            : 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/40 text-emerald-200'
+                        }`}
+                      >
+                        {camZapping ? '⏹ Parar Zapping' : '🌍 Viajar (Zapping)'}
+                      </button>
+                    </div>
+
+                    {/* Filtros amigables */}
+                    <div className="flex flex-wrap gap-1">
+                      {(
+                        [
+                          ['all', `Todas (${cameras.length})`],
+                          ['ar', '🇦🇷 AR / Playas'],
+                          ['cities', '🌆 Ciudades'],
+                          ['traffic', '🛣️ Tránsito'],
+                          ['space', '🛰️ Espacio'],
+                        ] as const
+                      ).map(([k, lbl]) => (
+                        <button
+                          key={k}
+                          type="button"
+                          onClick={() => setCamFilter(k)}
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border cursor-pointer ${
+                            camFilter === k
+                              ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                              : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+
                     <button
                       onClick={handleLoadWindyHere}
                       className="w-full py-1.5 px-3 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/40 text-cyan-200 font-semibold text-[11px] cursor-pointer"
@@ -2437,7 +2627,7 @@ export default function App() {
                     </button>
                   </div>
 
-                  {cameras.map((cam) => (
+                  {filteredCameras.map((cam) => (
                     <button
                       key={cam.id}
                       onClick={() => {
@@ -2591,6 +2781,130 @@ export default function App() {
                       <Tv className="w-3.5 h-3.5" />
                       Modo TV
                     </button>
+                  </div>
+
+                  {/* Monitor Dólar AR & Cripto en Vivo (DolarApi + CoinGecko — 0 ruido en el mapa) */}
+                  {markets && (markets.dollars.length > 0 || markets.cryptos.length > 0) && (
+                    <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="inline-flex items-center gap-1.5 font-bold text-emerald-300">
+                          <DollarSign className="w-3.5 h-3.5" />
+                          Dólar AR &amp; Cripto en Vivo
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            fetchMarketsSnapshot().then((m) => {
+                              if (m) setMarkets(m);
+                              showToast('Cotizaciones actualizadas', 'ok');
+                            });
+                          }}
+                          className="text-[10px] text-slate-400 hover:text-emerald-300 cursor-pointer"
+                        >
+                          Refrescar
+                        </button>
+                      </div>
+                      {markets.dollars.length > 0 && (
+                        <div className="grid grid-cols-2 gap-1 font-mono text-[10px]">
+                          {markets.dollars.slice(0, 6).map((d) => (
+                            <div
+                              key={d.casa}
+                              className="flex items-center justify-between px-2 py-1 rounded-lg bg-slate-950/90 border border-slate-800"
+                            >
+                              <span className="text-slate-400">{d.nombre}</span>
+                              <strong className="text-emerald-300">${Math.round(d.venta).toLocaleString('es-AR')}</strong>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {markets.cryptos.length > 0 && (
+                        <div className="grid grid-cols-2 gap-1 font-mono text-[10px] pt-1 border-t border-slate-800">
+                          {markets.cryptos.map((c) => (
+                            <div
+                              key={c.id}
+                              className="flex items-center justify-between px-2 py-1 rounded-lg bg-slate-950/90 border border-slate-800"
+                            >
+                              <span className="text-amber-300 font-bold">{c.symbol}</span>
+                              <span className="text-slate-100">
+                                ${c.usd >= 100 ? Math.round(c.usd).toLocaleString('en-US') : c.usd.toFixed(2)}
+                                <span className={`ml-1 text-[9px] ${c.change24h >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                  {c.change24h >= 0 ? '+' : ''}
+                                  {c.change24h.toFixed(1)}%
+                                </span>
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Radar Rápido "¿Tembló recién?" (Especial Sudamérica/LatAm + Mundo) */}
+                  <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="inline-flex items-center gap-1.5 font-bold text-orange-300">
+                        <Activity className="w-3.5 h-3.5" />
+                        ¿Tembló recién?
+                      </span>
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setQuakeRegion('latam')}
+                          className={`px-1.5 py-0.5 rounded text-[9.5px] font-semibold border cursor-pointer ${
+                            quakeRegion === 'latam'
+                              ? 'bg-orange-500/20 border-orange-400/50 text-orange-200'
+                              : 'bg-slate-950 border-slate-800 text-slate-400'
+                          }`}
+                        >
+                          LatAm
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setQuakeRegion('world')}
+                          className={`px-1.5 py-0.5 rounded text-[9.5px] font-semibold border cursor-pointer ${
+                            quakeRegion === 'world'
+                              ? 'bg-orange-500/20 border-orange-400/50 text-orange-200'
+                              : 'bg-slate-950 border-slate-800 text-slate-400'
+                          }`}
+                        >
+                          Mundo
+                        </button>
+                      </div>
+                    </div>
+                    {recentQuakesList.length === 0 ? (
+                      <div className="text-[10px] text-slate-400">Sin sismos M2.5+ recientes en esta región.</div>
+                    ) : (
+                      <div className="space-y-1 max-h-36 overflow-y-auto">
+                        {recentQuakesList.map((eq) => {
+                          const minsAgo = Math.max(1, Math.round((nowTs - eq.time) / 60_000));
+                          const agoText =
+                            minsAgo < 60
+                              ? `Hace ${minsAgo} min`
+                              : `Hace ${Math.round(minsAgo / 60)} h`;
+                          return (
+                            <button
+                              key={eq.id}
+                              type="button"
+                              onClick={() => {
+                                setActiveLayers((p) => ({ ...p, earthquakes: true }));
+                                setSelected({ kind: 'earthquake', data: eq });
+                                setRightTab('inspector');
+                                triggerFlyTo(eq.lat, eq.lon, 280_000);
+                              }}
+                              className="w-full text-left px-2 py-1 rounded-lg bg-slate-950/90 hover:bg-orange-500/15 border border-slate-800 hover:border-orange-400/40 cursor-pointer"
+                            >
+                              <div className="flex items-center justify-between font-mono text-[10px]">
+                                <strong className={eq.magnitude >= 5 ? 'text-rose-300' : 'text-orange-300'}>
+                                  M{eq.magnitude.toFixed(1)}
+                                </strong>
+                                <span className="text-slate-400">{agoText}</span>
+                              </div>
+                              <div className="text-[10px] text-slate-200 truncate">{eq.place}</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
 
                   {/* Semáforo de Caídas Globales (Cloudflare, GitHub, Discord, OpenAI, Vercel, Supabase, Reddit) */}
@@ -2951,6 +3265,26 @@ export default function App() {
                     )}
                   </div>
 
+                  {/* Acceso rápido a Seguridad Personal + Guía Bienvenida + App Windows (.exe) */}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSecurityCheckOpen(true)}
+                      className="flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-200 text-[10.5px] font-semibold cursor-pointer"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      ¿Estoy Seguro?
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setWelcomeOpen(true)}
+                      className="flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-[10.5px] font-semibold cursor-pointer"
+                    >
+                      <HelpCircle className="w-3.5 h-3.5 text-cyan-400" />
+                      Guía Rápida
+                    </button>
+                  </div>
+
                   {/* Acceso rápido a App de Escritorio Windows (.exe) cuando se usa desde navegador web */}
                   {!window.ojoF3nixDesktop?.isDesktop && (
                     <a
@@ -3018,7 +3352,18 @@ export default function App() {
                 selected={selected}
                 pinnedCameraIds={pinnedCameraIds}
                 isScanning={isScanning}
-                pauseEmbeds={opsWallOpen || edgeAiOpen || supabaseModalOpen || integrationsOpen || alertsOpen || radioOpen || updateModalOpen}
+                pauseEmbeds={
+                  opsWallOpen ||
+                  edgeAiOpen ||
+                  supabaseModalOpen ||
+                  integrationsOpen ||
+                  alertsOpen ||
+                  radioOpen ||
+                  updateModalOpen ||
+                  welcomeOpen ||
+                  securityCheckOpen ||
+                  myCityOpen
+                }
                 trackTarget={trackTarget}
                 onClose={() => setSelected(null)}
                 onFlyTo={(lat, lon, height) => triggerFlyTo(lat, lon, height)}
@@ -3174,8 +3519,33 @@ export default function App() {
           </div>
         )}
 
+        {/* Active Zapping Mini-Pill */}
+        {camZapping && (
+          <div className="pointer-events-auto flex items-center gap-2 px-3 py-1.5 rounded-xl border border-cyan-400/55 bg-cyan-950/90 text-cyan-200 font-mono text-[11px] shadow-lg">
+            <Video className="w-3.5 h-3.5 animate-pulse" />
+            <span>ZAPPING CÁMS</span>
+            <button
+              type="button"
+              onClick={() => setCamZapping(false)}
+              className="p-0.5 rounded hover:bg-cyan-800/70 cursor-pointer"
+              title="Detener zapping"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Fly-To Presets */}
         <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-700/75 bg-[#060c19]/88 backdrop-blur-md shadow-lg">
+          <button
+            type="button"
+            onClick={handleOpenMyCity}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold text-emerald-200 bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/45 cursor-pointer"
+            title="Ver clima, lluvia 12 hs, ISS hoy, sismos y vuelos en tu ciudad"
+          >
+            <MapPin className="w-3 h-3 text-emerald-300" />
+            Mi Ciudad
+          </button>
           <Globe className="w-3.5 h-3.5 text-cyan-400 mr-0.5 hidden sm:block" />
           {FLY_PRESETS.map((preset) => (
             <button
@@ -3307,6 +3677,50 @@ export default function App() {
         onSelectStation={handlePlayRadio}
         onStop={handleStopRadio}
         onVolumeChange={setRadioVolume}
+      />
+
+      <WelcomeModal
+        isOpen={welcomeOpen}
+        onClose={dismissWelcome}
+        onPickMyCity={(dontShow) => {
+          dismissWelcome(dontShow);
+          handleOpenMyCity();
+        }}
+        onPickCameras={(dontShow) => {
+          dismissWelcome(dontShow);
+          setDrawerOpen(true);
+          setDrawerTab('cameras');
+          setActiveLayers((p) => ({ ...p, cameras: true }));
+          const firstCam = cameras.find((c) => c.stream_type === 'mp4' || c.stream_type === 'hls') || cameras[0];
+          if (firstCam) {
+            setSelected({ kind: 'camera', data: firstCam });
+            setRightTab('inspector');
+            triggerFlyTo(firstCam.lat, firstCam.lon, 8500, -55);
+          }
+        }}
+        onPickSecurity={(dontShow) => {
+          dismissWelcome(dontShow);
+          setSecurityCheckOpen(true);
+        }}
+      />
+
+      <SecurityCheckModal
+        isOpen={securityCheckOpen}
+        onClose={() => setSecurityCheckOpen(false)}
+        onAuditTarget={(target) => handleAuditTarget(target)}
+      />
+
+      <MyCityModal
+        isOpen={myCityOpen}
+        onClose={() => setMyCityOpen(false)}
+        loading={myCityLoading}
+        location={myCityLoc}
+        weather={myCityWeather}
+        issPasses={issPasses}
+        nearestQuake={nearestMyCityQuake}
+        nearbyFlightsCount={flights.length}
+        onAuditMyIp={() => handleAuditTarget('mi-ip')}
+        onShareCity={handleShareView}
       />
     </div>
   );

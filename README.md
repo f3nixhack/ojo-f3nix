@@ -28,7 +28,7 @@
 
 ### Opción A — Instalador / Portable para Windows (`.exe`) *(Recomendado — no requiere Node.js)*
 1. Entrá a la sección **[Releases](../../releases)** de este repositorio.
-2. Descargá **`Ojo-F3nix-Setup-1.2.0.exe`** (instalador clásico) o **`Ojo-F3nix-Portable-1.2.0.exe`** (sin instalar).
+2. Descargá **`Ojo-F3nix-Setup-1.3.0.exe`** (instalador clásico) o **`Ojo-F3nix-Portable-1.3.0.exe`** (sin instalar).
 3. Hacé doble clic y listo. *(Si Windows SmartScreen muestra aviso por ser software independiente sin firma paga, hacé clic en **Más información → Ejecutar de todas formas**).*
 
 ### Opción B — Desde el código fuente con 1 clic (Windows / Mac / Linux)
@@ -52,7 +52,9 @@ npm run start
 ### Ciberseguridad & Red (100% pasivo y defensivo)
 - **Auditoría Shodan InternetDB + RDAP + DNS (SPF/DMARC) + Headers HTTP + TLS** (sin API key), incluyendo botón rápido **`Mi IP`** e importador de reportes propios **Nmap (`.xml`)**.
 - **Reputación IP & Vulnerabilidades Explotadas Hoy (`CISA KEV` + `Blocklist.de` + `abuse.ch`)**, traducidas al español.
-- **Verificador de Phishing / Malware en vivo** (`OpenPhish` + `URLhaus` + `Blocklist`) y **Nodos de Salida Tor** (`Onionoo`) en 3D.
+- **Centro "¿Estoy Seguro?" para todos:** verificador privado de **contraseñas filtradas (`HaveIBeenPwned` k-Anonymity local)**, **generador de claves seguras** y verificador de **Phishing / Malware en vivo** (`OpenPhish` + `URLhaus` + `Blocklist`).
+- **Botón `📍 Mi Ciudad` + Pronóstico 12 hs:** resumen personalizado con clima actual, alerta de lluvia por hora, próximo paso de la ISS, sismo más cercano, vuelos cercanos y auditoría de tu IP.
+- **Monitor Dólar AR (`DolarApi`) & Cripto (`CoinGecko`) en vivo**, **Radar "¿Tembló recién?" (LatAm y Mundo)**, **Zapping Mundial de Cámaras** con filtros amigables y **Guía de Bienvenida Rápida** para nuevos visitantes.
 - **Semáforo de Caídas de Servicios Globales** en vivo (Cloudflare, GitHub, Discord, OpenAI, Vercel, Supabase y Reddit).
 - **Mapa 3D de Subdominios** (`crt.sh` + DoH) e **Informes Tácticos en Markdown (`.md`)** descargables.
 - **Cables Submarinos + Estaciones de Amarre & IXPs** (TeleGeography, incluyendo Las Toninas y CABASE), **Cortes BGP (Georgia Tech IODA)** y **Noticias de Ciberseguridad y Mundo en español** (INCIBE-CERT, Segu-Info, Hispasec, ESET, BBC Mundo, El País, France 24).

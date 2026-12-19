@@ -1198,6 +1198,23 @@ export function InspectorPanel({
                 </>
               )}
             </div>
+            {selected.data.rainAlertEs && (
+              <div className="px-2.5 py-1.5 rounded-lg bg-sky-500/15 border border-sky-400/35 text-sky-200 text-[10.5px]">
+                {selected.data.rainAlertEs}
+              </div>
+            )}
+            {selected.data.hourlyForecast && selected.data.hourlyForecast.length > 0 && (
+              <div className="grid grid-cols-6 gap-1 text-center font-mono text-[9.5px]">
+                {selected.data.hourlyForecast.filter((_, i) => i % 2 === 0).slice(0, 6).map((h) => (
+                  <div key={h.hour} className="p-1 rounded bg-slate-900 border border-slate-800">
+                    <div className="text-slate-400">{h.hour}</div>
+                    <div>{h.emoji}</div>
+                    <div className="text-white font-bold">{h.tempC}°</div>
+                    <div className="text-sky-300">{h.rainProb}%</div>
+                  </div>
+                ))}
+              </div>
+            )}
             <button
               onClick={() => onCorrelate(`Clima ${selected.data.city}`, selected.data.lat, selected.data.lon, 150)}
               className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/20 border border-cyan-400/45 text-cyan-200 font-semibold cursor-pointer"

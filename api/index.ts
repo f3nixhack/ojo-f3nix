@@ -5,7 +5,9 @@ function applyCdnCacheHeader(urlPath: string, res: ServerResponse) {
   if (
     urlPath.startsWith('/api/telegram-notify') ||
     urlPath.startsWith('/api/shodan-audit') ||
-    urlPath.startsWith('/api/phishing-check')
+    urlPath.startsWith('/api/phishing-check') ||
+    urlPath.startsWith('/api/pwned-range') ||
+    urlPath.startsWith('/api/feeds/my-location')
   ) {
     res.setHeader('Cache-Control', 'no-store');
     return;

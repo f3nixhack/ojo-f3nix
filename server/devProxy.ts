@@ -2260,7 +2260,7 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
       try {
         const [r, aqRes, marine] = await Promise.all([
           fetchWithTimeout(
-            `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,surface_pressure&daily=sunrise,sunset&forecast_days=1&timezone=auto`,
+            `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,surface_pressure&hourly=temperature_2m,precipitation_probability,weather_code&forecast_hours=12&daily=sunrise,sunset&forecast_days=1&timezone=auto`,
             {},
             6500,
           ),
@@ -2276,6 +2276,12 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
             timezone?: string;
             utc_offset_seconds?: number;
             current?: Record<string, number | string>;
+            hourly?: {
+              time?: string[];
+              temperature_2m?: number[];
+              precipitation_probability?: number[];
+              weather_code?: number[];
+            };
             daily?: { sunrise?: string[]; sunset?: string[] };
           };
           const aqJson = aqRes && aqRes.ok ? ((await aqRes.json()) as { current?: Record<string, number> }) : null;
@@ -2297,6 +2303,26 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
           const c = j.current ?? {};
           const code = Number(c.weather_code ?? 0);
           const { label, emoji } = wmoToSpanish(code);
+
+          const hTimes = j.hourly?.time ?? [];
+          const hTemps = j.hourly?.temperature_2m ?? [];
+          const hProbs = j.hourly?.precipitation_probability ?? [];
+          const hCodes = j.hourly?.weather_code ?? [];
+          const hourlyForecast = hTimes.slice(0, 12).map((t, idx) => ({
+            hour: String(t).slice(11, 16),
+            tempC: Math.round(Number(hTemps[idx] ?? 0)),
+            rainProb: Math.round(Number(hProbs[idx] ?? 0)),
+            emoji: wmoToSpanish(Number(hCodes[idx] ?? 0)).emoji,
+          }));
+          const rainPeak = hourlyForecast.reduce<{ hour: string; rainProb: number } | null>((best, pt) => {
+            if (pt.rainProb < 40) return best;
+            if (!best || pt.rainProb > best.rainProb) return { hour: pt.hour, rainProb: pt.rainProb };
+            return best;
+          }, null);
+          const rainAlertEs = rainPeak
+            ? `🌧️ Probabilidad de lluvia ${rainPeak.rainProb}% cerca de las ${rainPeak.hour}`
+            : '☀️ Sin lluvias importantes en las próximas 12 hs';
+
           const station = {
             id: `wx-pt-${lat.toFixed(2)}-${lon.toFixed(2)}`,
             city: `${lat.toFixed(2)}°, ${lon.toFixed(2)}°`,
@@ -2324,6 +2350,8 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
             sunrise: j.daily?.sunrise?.[0]?.slice(11, 16) || null,
             sunset: j.daily?.sunset?.[0]?.slice(11, 16) || null,
             marine,
+            hourlyForecast,
+            rainAlertEs,
           };
           setCached(pKey, { station }, 5 * 60 * 1000);
           return sendJson(res, 200, { station });
@@ -3350,6 +3378,112 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
     return sendJson(res, 200, { stations: [], totalActive: 0, source: 'unavailable' });
   }
 
+  if (feed === 'markets') {
+    const hit = getCached('feed:markets');
+    if (hit) return sendJson(res, 200, hit);
+
+    const [dolarRes, cgRes] = await Promise.all([
+      fetchWithTimeout('https://dolarapi.com/v1/dolares', {}, 5500).catch(() => null),
+      fetchWithTimeout(
+        'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum,tether,solana&vs_currencies=usd&include_24hr_change=true',
+        {},
+        5500,
+      ).catch(() => null),
+    ]);
+
+    const wantedCasas = new Set(['oficial', 'blue', 'bolsa', 'contadoconliqui', 'cripto', 'tarjeta']);
+    let dollars: Array<{ casa: string; nombre: string; compra: number; venta: number; updatedAt: string }> = [];
+    if (dolarRes && dolarRes.ok) {
+      try {
+        const list = (await dolarRes.json()) as Array<{
+          casa?: string;
+          nombre?: string;
+          compra?: number;
+          venta?: number;
+          fechaActualizacion?: string;
+        }>;
+        dollars = (Array.isArray(list) ? list : [])
+          .filter((d) => wantedCasas.has(String(d.casa || '').toLowerCase()))
+          .map((d) => ({
+            casa: String(d.casa || ''),
+            nombre: d.casa === 'bolsa' ? 'MEP' : d.casa === 'contadoconliqui' ? 'CCL' : String(d.nombre || d.casa || 'USD'),
+            compra: Number(d.compra ?? 0),
+            venta: Number(d.venta ?? 0),
+            updatedAt: String(d.fechaActualizacion || new Date().toISOString()),
+          }));
+      } catch {}
+    }
+
+    const cryptos: Array<{ id: string; symbol: string; name: string; usd: number; change24h: number }> = [];
+    if (cgRes && cgRes.ok) {
+      try {
+        const cg = (await cgRes.json()) as Record<string, { usd?: number; usd_24h_change?: number }>;
+        const meta: Array<[string, string, string]> = [
+          ['bitcoin', 'BTC', 'Bitcoin'],
+          ['ethereum', 'ETH', 'Ethereum'],
+          ['tether', 'USDT', 'Tether'],
+          ['solana', 'SOL', 'Solana'],
+        ];
+        for (const [id, symbol, name] of meta) {
+          if (cg[id] && typeof cg[id].usd === 'number') {
+            cryptos.push({
+              id,
+              symbol,
+              name,
+              usd: Number(cg[id].usd),
+              change24h: Number((cg[id].usd_24h_change ?? 0).toFixed(2)),
+            });
+          }
+        }
+      } catch {}
+    }
+
+    const payload = { dollars, cryptos, updatedAt: new Date().toISOString() };
+    setCached('feed:markets', payload, 5 * 60 * 1000);
+    return sendJson(res, 200, payload);
+  }
+
+  if (feed === 'my-location') {
+    const xff = req?.headers?.['x-forwarded-for'];
+    const realIpHeader = req?.headers?.['x-real-ip'];
+    const clientIp =
+      (Array.isArray(xff) ? xff[0] : xff)?.split(',')[0]?.trim() ||
+      (Array.isArray(realIpHeader) ? realIpHeader[0] : realIpHeader)?.trim() ||
+      '';
+    const lookupUrl =
+      IS_PUBLIC_CLOUD && clientIp && IPV4_REGEX.test(clientIp) && !isPrivateLanIpv4(clientIp)
+        ? `https://ipwho.is/${encodeURIComponent(clientIp)}`
+        : 'https://ipwho.is/';
+    try {
+      const r = await fetchWithTimeout(lookupUrl, {}, 5500);
+      if (r.ok) {
+        const j = (await r.json()) as {
+          ip?: string;
+          city?: string;
+          country?: string;
+          latitude?: number;
+          longitude?: number;
+        };
+        if (typeof j.latitude === 'number' && typeof j.longitude === 'number') {
+          return sendJson(res, 200, {
+            city: j.city || 'Tu Ciudad',
+            country: translateCountryFragment(j.country || 'Mundo'),
+            lat: j.latitude,
+            lon: j.longitude,
+            ip: j.ip || clientIp || null,
+          });
+        }
+      }
+    } catch {}
+    return sendJson(res, 200, {
+      city: 'Buenos Aires',
+      country: 'Argentina',
+      lat: -34.6037,
+      lon: -58.3816,
+      ip: null,
+    });
+  }
+
   sendJson(res, 404, { error: `Feed desconocido: ${feed}` });
 }
 
@@ -3376,6 +3510,31 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
     }
     if (url.pathname === '/api/telegram-notify') {
       await handleTelegramNotify(req, res);
+      return true;
+    }
+    if (url.pathname === '/api/pwned-range') {
+      const prefix = (url.searchParams.get('prefix') || '').trim().toUpperCase();
+      if (!/^[0-9A-F]{5}$/.test(prefix)) {
+        sendJson(res, 400, { error: 'Prefijo SHA-1 inválido (deben ser 5 caracteres hex).' });
+        return true;
+      }
+      try {
+        const r = await fetchWithTimeout(
+          `https://api.pwnedpasswords.com/range/${prefix}`,
+          { headers: { 'Add-Padding': 'true', 'User-Agent': 'Ojo-F3nix/1.3' } },
+          6000,
+        );
+        if (!r.ok) {
+          sendJson(res, 502, { error: 'No se pudo consultar HaveIBeenPwned en este momento.' });
+          return true;
+        }
+        const text = await r.text();
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.end(text);
+      } catch {
+        sendJson(res, 502, { error: 'Error consultando HaveIBeenPwned.' });
+      }
       return true;
     }
     if (url.pathname === '/api/phishing-check') {

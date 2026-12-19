@@ -366,6 +366,45 @@ export interface WeatherStation {
   sunrise?: string | null;
   sunset?: string | null;
   marine?: MarineConditions | null;
+  hourlyForecast?: HourlyForecastPoint[];
+  rainAlertEs?: string | null;
+}
+
+export interface HourlyForecastPoint {
+  hour: string;
+  tempC: number;
+  rainProb: number;
+  emoji: string;
+}
+
+export interface DolarQuote {
+  casa: string;
+  nombre: string;
+  compra: number;
+  venta: number;
+  updatedAt: string;
+}
+
+export interface CryptoQuote {
+  id: string;
+  symbol: string;
+  name: string;
+  usd: number;
+  change24h: number;
+}
+
+export interface MarketSnapshot {
+  dollars: DolarQuote[];
+  cryptos: CryptoQuote[];
+  updatedAt: string;
+}
+
+export interface MyLocationInfo {
+  city: string;
+  country: string;
+  lat: number;
+  lon: number;
+  ip: string | null;
 }
 
 export interface MarineConditions {
