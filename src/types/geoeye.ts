@@ -25,7 +25,9 @@ export type LayerKey =
   | 'geofences'
   | 'customNotes'
   | 'torNodes'
-  | 'gpsJam';
+  | 'gpsJam'
+  | 'firmsFires'
+  | 'kiwiSdr';
 
 export type RiskLevel = 'low' | 'medium' | 'high' | 'critical';
 
@@ -363,6 +365,41 @@ export interface WeatherStation {
   utcOffsetSeconds?: number | null;
   sunrise?: string | null;
   sunset?: string | null;
+  marine?: MarineConditions | null;
+}
+
+export interface MarineConditions {
+  waveHeightM: number | null;
+  wavePeriodS: number | null;
+  waveDir: string | null;
+  seaTempC: number | null;
+}
+
+export interface FirmsHotspot {
+  id: string;
+  lat: number;
+  lon: number;
+  brightnessK: number;
+  frpMw: number;
+  confidence: number;
+  satellite: string;
+  acqDate: string;
+  acqTime: string;
+  dayNight: 'D' | 'N';
+}
+
+export interface KiwiSdrStation {
+  id: string;
+  name: string;
+  location: string;
+  lat: number;
+  lon: number;
+  url: string;
+  users: number;
+  maxUsers: number;
+  antenna: string;
+  bands: string;
+  snr: string;
 }
 
 export interface PhishingCheckResult {
@@ -504,6 +541,8 @@ export type SelectedEntity =
   | { kind: 'note'; data: CustomNoteMarker }
   | { kind: 'tor'; data: TorNodeEntity }
   | { kind: 'gpsjam'; data: GpsJamZone }
+  | { kind: 'fire'; data: FirmsHotspot }
+  | { kind: 'sdr'; data: KiwiSdrStation }
   | { kind: 'cable'; data: SubmarineCable };
 
 export interface CorrelationMatch {

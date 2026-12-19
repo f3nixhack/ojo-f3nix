@@ -24,6 +24,9 @@ function applyCdnCacheHeader(urlPath: string, res: ServerResponse) {
     urlPath.startsWith('/api/feeds/launches') ||
     urlPath.startsWith('/api/feeds/radios') ||
     urlPath.startsWith('/api/feeds/tor-nodes') ||
+    urlPath.startsWith('/api/feeds/firms-fires') ||
+    urlPath.startsWith('/api/feeds/kiwi-sdr') ||
+    urlPath.startsWith('/api/feeds/marine') ||
     urlPath.startsWith('/api/app/update-check')
   ) {
     res.setHeader('Cache-Control', 'public, s-maxage=600, stale-while-revalidate=1200');

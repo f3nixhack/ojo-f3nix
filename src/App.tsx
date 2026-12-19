@@ -71,10 +71,12 @@ import {
   fetchDotCameras,
   fetchEarthquakes,
   fetchEonetEvents,
+  fetchFirmsFires,
   fetchFlights,
   fetchGdeltEvents,
   fetchGpsJamZones,
   fetchInternetOutages,
+  fetchKiwiSdr,
   fetchLandingPoints,
   fetchMilitaryFlights,
   fetchPointWeather,
@@ -118,6 +120,7 @@ import type {
   CustomNoteMarker,
   CyberEvent,
   EarthquakeEvent,
+  FirmsHotspot,
   FlightAircraft,
   FlyToTarget,
   GdeltNewsEvent,
@@ -126,6 +129,7 @@ import type {
   IntegrationSettings,
   InternetOutage,
   IssPassPrediction,
+  KiwiSdrStation,
   LandingPointEntity,
   LayerKey,
   MonitoredAsset,
@@ -264,6 +268,8 @@ export default function App() {
     customNotes: true,
     torNodes: false,
     gpsJam: false,
+    firmsFires: false,
+    kiwiSdr: false,
   });
 
   // Data stores
@@ -278,6 +284,8 @@ export default function App() {
   const [torNodes, setTorNodes] = useState<TorNodeEntity[]>([]);
   const [gpsJamZones, setGpsJamZones] = useState<GpsJamZone[]>([]);
   const [gpsJamDate, setGpsJamDate] = useState('');
+  const [firmsFires, setFirmsFires] = useState<FirmsHotspot[]>([]);
+  const [kiwiSdrStations, setKiwiSdrStations] = useState<KiwiSdrStation[]>([]);
   const [serviceStatus, setServiceStatus] = useState<ServiceStatusItem[]>([]);
   const [phishingInput, setPhishingInput] = useState('');
   const [phishingResult, setPhishingResult] = useState<PhishingCheckResult | null>(null);
@@ -668,6 +676,18 @@ export default function App() {
         .catch(() => {});
     }
   }, [activeLayers.gpsJam, gpsJamZones.length]);
+
+  useEffect(() => {
+    if (activeLayers.firmsFires && firmsFires.length === 0) {
+      fetchFirmsFires().then((r) => setFirmsFires(r.fires)).catch(() => {});
+    }
+  }, [activeLayers.firmsFires, firmsFires.length]);
+
+  useEffect(() => {
+    if (activeLayers.kiwiSdr && kiwiSdrStations.length === 0) {
+      fetchKiwiSdr().then((r) => setKiwiSdrStations(r.stations)).catch(() => {});
+    }
+  }, [activeLayers.kiwiSdr, kiwiSdrStations.length]);
 
   // Cargar hora local + clima inicial de Buenos Aires al arrancar
   useEffect(() => {
@@ -1711,6 +1731,8 @@ export default function App() {
       customNotes: false,
       torNodes: false,
       gpsJam: false,
+      firmsFires: false,
+      kiwiSdr: false,
     };
     if (preset === 'clear') {
       setActiveLayers(allOff);
@@ -1792,6 +1814,8 @@ export default function App() {
           { key: 'dayNight' as LayerKey, label: 'Día/Noche Solar Real', desc: 'Sombra + Luces NASA', count: activeLayers.dayNight ? 1 : 0, color: 'text-indigo-300', icon: Moon },
           { key: 'earthquakes' as LayerKey, label: 'Sismos (USGS 24h)', desc: 'Magnitud M2.5+', count: earthquakes.length, color: 'text-orange-400', icon: Activity },
           { key: 'eonet' as LayerKey, label: 'Incendios & Tormentas', desc: 'NASA EONET abiertos', count: eonetEvents.length, color: 'text-amber-400', icon: Flame },
+          { key: 'firmsFires' as LayerKey, label: 'Focos Incendio NASA 24h', desc: 'FIRMS MODIS alta confianza', count: firmsFires.length, color: 'text-rose-400', icon: Flame },
+          { key: 'kiwiSdr' as LayerKey, label: 'Receptores Radio SDR', desc: 'KiwiSDR HF / Aviación en vivo', count: kiwiSdrStations.length, color: 'text-teal-300', icon: Radio },
         ],
       },
       {
@@ -1827,6 +1851,8 @@ export default function App() {
       activeLayers.buildings3d,
       earthquakes.length,
       eonetEvents.length,
+      firmsFires.length,
+      kiwiSdrStations.length,
       geofences.length,
       customNotes.length,
       settings.autoScanFlights,
@@ -1867,6 +1893,8 @@ export default function App() {
           customNotes={customNotes}
           torNodes={torNodes}
           gpsJamZones={gpsJamZones}
+          firmsFires={firmsFires}
+          kiwiSdrStations={kiwiSdrStations}
           satellites={satellites}
           flights={flights}
           militaryFlights={militaryFlights}
@@ -3082,6 +3110,11 @@ export default function App() {
             {typeof viewportWeather.aqi === 'number' && (
               <span className="hidden lg:inline text-emerald-300">
                 · Aire {viewportWeather.aqiLabelEs || `AQI ${viewportWeather.aqi}`}
+              </span>
+            )}
+            {viewportWeather.marine && viewportWeather.marine.waveHeightM !== null && (
+              <span className="hidden xl:inline text-cyan-300">
+                · 🌊 {viewportWeather.marine.waveHeightM}m
               </span>
             )}
           </button>

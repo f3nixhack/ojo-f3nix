@@ -28,8 +28,8 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import type { CameraFeed, CveDetail, MonitoredAsset, SelectedEntity, TrackTarget } from '../types/geoeye';
-import { fetchCveDetail } from '../lib/api';
+import type { CameraFeed, CveDetail, MarineConditions, MonitoredAsset, SelectedEntity, TrackTarget } from '../types/geoeye';
+import { fetchCveDetail, fetchMarinePoint } from '../lib/api';
 import { formatCpeLabel } from '../lib/nmapParser';
 import { CameraPlayer } from './CameraPlayer';
 
@@ -160,10 +160,21 @@ export function InspectorPanel({
 }: InspectorPanelProps) {
   const [activeCve, setActiveCve] = useState<CveDetail | null>(null);
   const [loadingCveId, setLoadingCveId] = useState<string | null>(null);
+  const [shipMarine, setShipMarine] = useState<MarineConditions | null>(null);
 
   useEffect(() => {
     setActiveCve(null);
     setLoadingCveId(null);
+    setShipMarine(null);
+    if (selected?.kind === 'ship') {
+      let alive = true;
+      fetchMarinePoint(selected.data.lat, selected.data.lon).then((m) => {
+        if (alive) setShipMarine(m);
+      });
+      return () => {
+        alive = false;
+      };
+    }
   }, [selected]);
 
   if (!selected) return null;
@@ -202,6 +213,8 @@ export function InspectorPanel({
           {selected.kind === 'note' && <StickyNote className="w-4 h-4 text-yellow-300 shrink-0" />}
           {selected.kind === 'tor' && <ShieldAlert className="w-4 h-4 text-purple-400 shrink-0" />}
           {selected.kind === 'gpsjam' && <Radio className="w-4 h-4 text-rose-400 shrink-0" />}
+          {selected.kind === 'fire' && <Flame className="w-4 h-4 text-orange-400 shrink-0" />}
+          {selected.kind === 'sdr' && <Radio className="w-4 h-4 text-teal-300 shrink-0" />}
           <span className="font-mono text-[11px] uppercase tracking-wider font-bold text-slate-200 truncate">
             {selected.kind === 'asset' && 'SHODAN INTERNETDB · ACTIVO'}
             {selected.kind === 'subdomain' && 'SUBDOMINIO · MAPA INFRA'}
@@ -224,6 +237,8 @@ export function InspectorPanel({
             {selected.kind === 'note' && 'NOTA TÁCTICA PROPIA'}
             {selected.kind === 'tor' && 'NODO DE SALIDA TOR · EN VIVO'}
             {selected.kind === 'gpsjam' && 'INTERFERENCIA GPS · GPSJAM'}
+            {selected.kind === 'fire' && 'FOCO DE CALOR · NASA FIRMS'}
+            {selected.kind === 'sdr' && 'RECEPTOR RADIO HF · KIWISDR'}
           </span>
         </div>
         <button
@@ -998,6 +1013,24 @@ export function InspectorPanel({
                 <div className="text-teal-200 font-bold truncate">{selected.data.destination || 'N/A'}</div>
               </div>
             </div>
+            {shipMarine && (
+              <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px]">
+                <div className="p-2 rounded-lg bg-cyan-950/35 border border-cyan-500/30">
+                  <div className="text-[9px] text-cyan-300">🌊 OLAS / OLEAJE</div>
+                  <div className="text-white font-bold">
+                    {shipMarine.waveHeightM !== null ? `${shipMarine.waveHeightM} m` : 'N/D'}
+                    {shipMarine.wavePeriodS !== null ? ` · ${shipMarine.wavePeriodS}s` : ''}
+                    {shipMarine.waveDir ? ` ${shipMarine.waveDir}` : ''}
+                  </div>
+                </div>
+                <div className="p-2 rounded-lg bg-cyan-950/35 border border-cyan-500/30">
+                  <div className="text-[9px] text-cyan-300">🌡️ TEMP. DEL MAR</div>
+                  <div className="text-white font-bold">
+                    {shipMarine.seaTempC !== null ? `${shipMarine.seaTempC}°C` : 'N/D'}
+                  </div>
+                </div>
+              </div>
+            )}
             <button
               onClick={() => onCorrelate(`Buque ${selected.data.name}`, selected.data.lat, selected.data.lon, 150)}
               className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-500/20 border border-teal-400/45 text-teal-200 font-semibold cursor-pointer"
@@ -1145,6 +1178,24 @@ export function InspectorPanel({
                   <span className="text-[10px] text-amber-200">☀️ Amanecer {selected.data.sunrise || '--:--'}</span>
                   <span className="text-[10px] text-indigo-300">🌙 Atardecer {selected.data.sunset || '--:--'}</span>
                 </div>
+              )}
+              {selected.data.marine && (
+                <>
+                  <div className="p-2 rounded-lg bg-cyan-950/40 border border-cyan-500/30">
+                    <div className="text-[9px] text-cyan-300">🌊 OLAS / OLEAJE</div>
+                    <div className="text-white font-bold">
+                      {selected.data.marine.waveHeightM !== null ? `${selected.data.marine.waveHeightM} m` : 'N/D'}
+                      {selected.data.marine.wavePeriodS !== null ? ` · ${selected.data.marine.wavePeriodS}s` : ''}
+                      {selected.data.marine.waveDir ? ` ${selected.data.marine.waveDir}` : ''}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-cyan-950/40 border border-cyan-500/30">
+                    <div className="text-[9px] text-cyan-300">🌡️ TEMP. DEL MAR</div>
+                    <div className="text-white font-bold">
+                      {selected.data.marine.seaTempC !== null ? `${selected.data.marine.seaTempC}°C` : 'N/D'}
+                    </div>
+                  </div>
+                </>
               )}
             </div>
             <button
@@ -1387,6 +1438,100 @@ export function InspectorPanel({
               <Radar className="w-3.5 h-3.5" />
               Correlacionar con Vuelos y Noticias
             </button>
+          </>
+        )}
+
+        {/* NASA FIRMS FIRE HOTSPOT */}
+        {selected.kind === 'fire' && (
+          <>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-orange-200">Foco Térmico Satelital</h3>
+                <div className="font-mono text-[10px] text-slate-400">
+                  {selected.data.satellite} · {selected.data.acqDate} {selected.data.acqTime}
+                </div>
+              </div>
+              <span className="px-2 py-0.5 rounded bg-orange-500/20 border border-orange-400/45 font-mono text-[10px] text-orange-200 font-bold">
+                Conf. {selected.data.confidence}%
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2 font-mono text-center">
+              <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
+                <div className="text-[9px] text-slate-400">POTENCIA (FRP)</div>
+                <div className="text-sm font-bold text-rose-300">{selected.data.frpMw} MW</div>
+              </div>
+              <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
+                <div className="text-[9px] text-slate-400">BRILLO TÉRMICO</div>
+                <div className="text-sm font-bold text-amber-300">{selected.data.brightnessK} K</div>
+              </div>
+            </div>
+            <div className="font-mono text-[10px] text-slate-400 bg-slate-900/75 p-2 rounded-lg border border-slate-800">
+              Coord: {selected.data.lat.toFixed(4)}°, {selected.data.lon.toFixed(4)}° · Detección:{' '}
+              {selected.data.dayNight === 'N' ? 'Nocturna' : 'Diurna'}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                onClick={() => onCorrelate('Foco NASA FIRMS', selected.data.lat, selected.data.lon, 150)}
+                className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyan-500/20 border border-cyan-400/45 text-cyan-200 font-semibold cursor-pointer"
+              >
+                <Radar className="w-3.5 h-3.5" />
+                Correlacionar
+              </button>
+              <button
+                onClick={() => onFlyTo(selected.data.lat, selected.data.lon, 65_000)}
+                className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:bg-slate-800 cursor-pointer"
+              >
+                <Crosshair className="w-3.5 h-3.5" />
+                Acercar 3D
+              </button>
+            </div>
+          </>
+        )}
+
+        {/* KIWISDR PUBLIC RADIO RECEIVER */}
+        {selected.kind === 'sdr' && (
+          <>
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-teal-200 truncate">{selected.data.name}</h3>
+                <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/45 font-mono text-[10px] text-emerald-200 shrink-0">
+                  {selected.data.users}/{selected.data.maxUsers} libres
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-400 mt-0.5">{selected.data.location}</div>
+            </div>
+            <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1 text-[11px]">
+              <div className="text-slate-300">
+                <span className="text-slate-400">Bandas: </span>
+                <span className="font-mono text-teal-300">{selected.data.bands}</span>
+              </div>
+              <div className="text-slate-300 truncate">
+                <span className="text-slate-400">Antena: </span>
+                {selected.data.antenna}
+              </div>
+              {selected.data.snr && (
+                <div className="text-slate-400 font-mono text-[10px]">Relación señal/ruido (SNR): {selected.data.snr} dB</div>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <a
+                href={selected.data.url}
+                target="_blank"
+                rel="noreferrer"
+                className="col-span-2 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-teal-500/25 hover:bg-teal-500/35 border border-teal-400/50 text-teal-100 font-bold"
+              >
+                <Radio className="w-3.5 h-3.5" />
+                Abrir Sintonizador SDR en Vivo
+                <ExternalLink className="w-3 h-3" />
+              </a>
+              <button
+                onClick={() => onFlyTo(selected.data.lat, selected.data.lon, 120_000)}
+                className="col-span-2 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:bg-slate-800 cursor-pointer"
+              >
+                <Crosshair className="w-3.5 h-3.5" />
+                Enfocar Antena 3D
+              </button>
+            </div>
           </>
         )}
       </div>

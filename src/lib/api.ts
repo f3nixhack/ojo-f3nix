@@ -6,11 +6,14 @@ import type {
   CveDetail,
   CyberEvent,
   EarthquakeEvent,
+  FirmsHotspot,
   FlightAircraft,
   GdeltNewsEvent,
   GpsJamZone,
   InternetOutage,
+  KiwiSdrStation,
   LandingPointEntity,
+  MarineConditions,
   MonitoredAsset,
   NaturalEvent,
   PhishingCheckResult,
@@ -436,5 +439,38 @@ export async function fetchGpsJamZones(): Promise<{ zones: GpsJamZone[]; date: s
     return { zones: d.zones ?? [], date: d.date ?? '' };
   } catch {
     return { zones: [], date: '' };
+  }
+}
+
+export async function fetchFirmsFires(): Promise<{ fires: FirmsHotspot[]; totalRaw: number }> {
+  try {
+    const res = await fetch('/api/feeds/firms-fires');
+    if (!res.ok) return { fires: [], totalRaw: 0 };
+    const d = (await res.json()) as { fires?: FirmsHotspot[]; totalRaw?: number };
+    return { fires: d.fires ?? [], totalRaw: d.totalRaw ?? 0 };
+  } catch {
+    return { fires: [], totalRaw: 0 };
+  }
+}
+
+export async function fetchKiwiSdr(): Promise<{ stations: KiwiSdrStation[]; totalActive: number }> {
+  try {
+    const res = await fetch('/api/feeds/kiwi-sdr');
+    if (!res.ok) return { stations: [], totalActive: 0 };
+    const d = (await res.json()) as { stations?: KiwiSdrStation[]; totalActive?: number };
+    return { stations: d.stations ?? [], totalActive: d.totalActive ?? 0 };
+  } catch {
+    return { stations: [], totalActive: 0 };
+  }
+}
+
+export async function fetchMarinePoint(lat: number, lon: number): Promise<MarineConditions | null> {
+  try {
+    const res = await fetch(`/api/feeds/marine?lat=${lat.toFixed(3)}&lon=${lon.toFixed(3)}`);
+    if (!res.ok) return null;
+    const d = (await res.json()) as { marine?: MarineConditions | null };
+    return d.marine ?? null;
+  } catch {
+    return null;
   }
 }

@@ -160,3 +160,13 @@ export const TOR_EXIT_ICON = svgToDataUri(`
     <circle cx="14" cy="14" r="3.2" fill="#e9d5ff"/>
   </svg>
 `);
+
+export const KIWI_SDR_ICON = svgToDataUri(`
+  <svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 28 28">
+    <circle cx="14" cy="14" r="11" fill="#052e2b" fill-opacity="0.9" stroke="#2dd4bf" stroke-width="1.8"/>
+    <path d="M9.5 11.5 A6 6 0 0 1 18.5 11.5" fill="none" stroke="#5eead4" stroke-width="1.6" stroke-linecap="round"/>
+    <path d="M11.5 14 A3.5 3.5 0 0 1 16.5 14" fill="none" stroke="#99f6e4" stroke-width="1.5" stroke-linecap="round"/>
+    <circle cx="14" cy="15.5" r="2" fill="#34d399"/>
+    <line x1="14" y1="17.5" x2="14" y2="21.5" stroke="#5eead4" stroke-width="1.7" stroke-linecap="round"/>
+  </svg>
+`);

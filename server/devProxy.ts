@@ -1304,6 +1304,40 @@ async function handleTelegramNotify(req: IncomingMessage, res: ServerResponse): 
   }
 }
 
+async function fetchMarineAtPoint(
+  lat: number,
+  lon: number,
+): Promise<{ waveHeightM: number | null; wavePeriodS: number | null; waveDir: string | null; seaTempC: number | null } | null> {
+  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SO', 'O', 'NO'];
+  const degToDir = (deg: number) => dirs[Math.round((((deg % 360) + 360) % 360) / 45) % 8];
+  try {
+    const r = await fetchWithTimeout(
+      `https://marine-api.open-meteo.com/v1/marine?latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}&current=wave_height,wave_direction,wave_period,sea_surface_temperature`,
+      {},
+      4500,
+    );
+    if (!r.ok) return null;
+    const j = (await r.json()) as {
+      current?: {
+        wave_height?: number | null;
+        wave_direction?: number | null;
+        wave_period?: number | null;
+        sea_surface_temperature?: number | null;
+      };
+    };
+    const c = j.current;
+    if (!c) return null;
+    const waveHeightM = typeof c.wave_height === 'number' ? Number(c.wave_height.toFixed(2)) : null;
+    const wavePeriodS = typeof c.wave_period === 'number' ? Number(c.wave_period.toFixed(1)) : null;
+    const waveDir = typeof c.wave_direction === 'number' ? degToDir(c.wave_direction) : null;
+    const seaTempC = typeof c.sea_surface_temperature === 'number' ? Number(c.sea_surface_temperature.toFixed(1)) : null;
+    if (waveHeightM === null && seaTempC === null) return null;
+    return { waveHeightM, wavePeriodS, waveDir, seaTempC };
+  } catch {
+    return null;
+  }
+}
+
 async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?: IncomingMessage): Promise<void> {
   if (feed === 'earthquakes') {
     const hit = getCached('feed:earthquakes');
@@ -2224,7 +2258,7 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
       const pHit = getCached(pKey);
       if (pHit) return sendJson(res, 200, pHit);
       try {
-        const [r, aqRes] = await Promise.all([
+        const [r, aqRes, marine] = await Promise.all([
           fetchWithTimeout(
             `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,surface_pressure&daily=sunrise,sunset&forecast_days=1&timezone=auto`,
             {},
@@ -2235,6 +2269,7 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
             {},
             4500,
           ).catch(() => null),
+          fetchMarineAtPoint(lat, lon),
         ]);
         if (r.ok) {
           const j = (await r.json()) as {
@@ -2288,6 +2323,7 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
             utcOffsetSeconds: typeof j.utc_offset_seconds === 'number' ? j.utc_offset_seconds : null,
             sunrise: j.daily?.sunrise?.[0]?.slice(11, 16) || null,
             sunset: j.daily?.sunset?.[0]?.slice(11, 16) || null,
+            marine,
           };
           setCached(pKey, { station }, 5 * 60 * 1000);
           return sendJson(res, 200, { station });
@@ -3155,6 +3191,163 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
       }
     } catch {}
     return sendJson(res, 200, { zones: [], date: '', source: 'unavailable' });
+  }
+
+  if (feed === 'marine') {
+    const lat = Number(url.searchParams.get('lat'));
+    const lon = Number(url.searchParams.get('lon'));
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+      return sendJson(res, 400, { error: 'Coordenadas inválidas' });
+    }
+    const mKey = `feed:marine:${lat.toFixed(1)}:${lon.toFixed(1)}`;
+    const mHit = getCached(mKey);
+    if (mHit) return sendJson(res, 200, mHit);
+    const marine = await fetchMarineAtPoint(lat, lon);
+    const payload = { marine };
+    setCached(mKey, payload, 10 * 60 * 1000);
+    return sendJson(res, 200, payload);
+  }
+
+  if (feed === 'firms-fires') {
+    const hit = getCached('feed:firms-fires');
+    if (hit) return sendJson(res, 200, hit);
+    try {
+      const r = await fetchWithTimeout(
+        'https://firms.modaps.eosdis.nasa.gov/data/active_fire/modis-c6.1/csv/MODIS_C6_1_Global_24h.csv',
+        {},
+        9000,
+      );
+      if (r.ok) {
+        const csv = await r.text();
+        const lines = csv.trim().split(/\r?\n/);
+        const saList: Array<{
+          id: string;
+          lat: number;
+          lon: number;
+          brightnessK: number;
+          frpMw: number;
+          confidence: number;
+          satellite: string;
+          acqDate: string;
+          acqTime: string;
+          dayNight: 'D' | 'N';
+        }> = [];
+        const globalList: typeof saList = [];
+
+        for (let i = 1; i < lines.length; i++) {
+          const p = lines[i].split(',');
+          if (p.length < 13) continue;
+          const lat = Number(p[0]);
+          const lon = Number(p[1]);
+          const brightnessK = Number(p[2]);
+          const confidence = Number(p[8]);
+          const frpMw = Number(p[11]);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon) || confidence < 70) continue;
+
+          const satCode = p[7]?.trim();
+          const item = {
+            id: `firms-${i}-${lat.toFixed(2)}-${lon.toFixed(2)}`,
+            lat,
+            lon,
+            brightnessK: Number(brightnessK.toFixed(1)),
+            frpMw: Number(frpMw.toFixed(1)),
+            confidence,
+            satellite: satCode === 'A' ? 'NASA Aqua (MODIS)' : satCode === 'T' ? 'NASA Terra (MODIS)' : `Satélite ${satCode || 'MODIS'}`,
+            acqDate: p[5] || '',
+            acqTime: p[6] ? `${p[6].slice(0, 2)}:${p[6].slice(2, 4)} UTC` : '',
+            dayNight: (p[12]?.trim() === 'N' ? 'N' : 'D') as 'D' | 'N',
+          };
+
+          const isSouthAmerica = lat <= 13 && lat >= -56 && lon >= -82 && lon <= -34;
+          if (isSouthAmerica) {
+            saList.push(item);
+          } else if (confidence >= 80 && frpMw >= 25) {
+            globalList.push(item);
+          }
+        }
+
+        // Priorizar los focos más intensos (FRP MW) sin saturar la pantalla (máx 240 puntos limpios)
+        saList.sort((a, b) => b.frpMw - a.frpMw);
+        globalList.sort((a, b) => b.frpMw - a.frpMw);
+        const fires = [...saList.slice(0, 110), ...globalList.slice(0, 130)];
+        const payload = { fires, totalRaw: lines.length - 1, source: 'nasa-firms-modis-24h' };
+        setCached('feed:firms-fires', payload, 30 * 60 * 1000);
+        return sendJson(res, 200, payload);
+      }
+    } catch {}
+    return sendJson(res, 200, { fires: [], totalRaw: 0, source: 'unavailable' });
+  }
+
+  if (feed === 'kiwi-sdr') {
+    const hit = getCached('feed:kiwi-sdr');
+    if (hit) return sendJson(res, 200, hit);
+    try {
+      const r = await fetchWithTimeout('http://rx.linkfanel.net/kiwisdr_com.js', {}, 9000);
+      if (r.ok) {
+        const txt = await r.text();
+        const blocks = txt.split(/\r?\n\t\},\s*\r?\n\t\{/);
+        const pick = (block: string, key: string) => {
+          const m = block.match(new RegExp(`"${key}":"([^"]*)"`));
+          return m ? m[1] : '';
+        };
+
+        const saStations: Array<{
+          id: string;
+          name: string;
+          location: string;
+          lat: number;
+          lon: number;
+          url: string;
+          users: number;
+          maxUsers: number;
+          antenna: string;
+          bands: string;
+          snr: string;
+        }> = [];
+        const worldStations: typeof saStations = [];
+
+        for (const b of blocks) {
+          if (pick(b, 'status') !== 'active' || pick(b, 'offline') !== 'no') continue;
+          const gpsMatch = pick(b, 'gps').match(/\((-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)\)/);
+          const sdrUrl = pick(b, 'url');
+          if (!gpsMatch || !/^https?:\/\//i.test(sdrUrl)) continue;
+          const lat = Number(gpsMatch[1]);
+          const lon = Number(gpsMatch[2]);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          const users = Number(pick(b, 'users') || 0);
+          const maxUsers = Number(pick(b, 'users_max') || 4);
+          if (users >= maxUsers) continue; // Solo receptores con cupo disponible para escuchar ya
+
+          const rec = {
+            id: pick(b, 'id') || `kiwi-${saStations.length + worldStations.length}`,
+            name: pick(b, 'name') || 'Receptor KiwiSDR',
+            location: translateCountryFragment(pick(b, 'loc') || 'Receptor SDR'),
+            lat,
+            lon,
+            url: sdrUrl,
+            users,
+            maxUsers,
+            antenna: pick(b, 'antenna') || 'Antena HF 0–30 MHz',
+            bands: '0–30 MHz (Onda Corta / HF)',
+            snr: pick(b, 'snr') || '',
+          };
+
+          const isLatAm = lat <= 32 && lat >= -56 && lon >= -118 && lon <= -34;
+          if (isLatAm) saStations.push(rec);
+          else worldStations.push(rec);
+        }
+
+        // Selección bien repartida (~65 receptores limpios sin amontonar)
+        const step = Math.max(1, Math.floor(worldStations.length / 40));
+        const sampledWorld = worldStations.filter((_, idx) => idx % step === 0).slice(0, 40);
+        const stations = [...saStations.slice(0, 28), ...sampledWorld];
+
+        const payload = { stations, totalActive: saStations.length + worldStations.length, source: 'kiwisdr-public' };
+        setCached('feed:kiwi-sdr', payload, 30 * 60 * 1000);
+        return sendJson(res, 200, payload);
+      }
+    } catch {}
+    return sendJson(res, 200, { stations: [], totalActive: 0, source: 'unavailable' });
   }
 
   sendJson(res, 404, { error: `Feed desconocido: ${feed}` });

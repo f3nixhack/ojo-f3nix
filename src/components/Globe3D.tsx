@@ -7,12 +7,14 @@ import type {
   CustomNoteMarker,
   CyberEvent,
   EarthquakeEvent,
+  FirmsHotspot,
   FlightAircraft,
   FlyToTarget,
   GdeltNewsEvent,
   GeofenceZone,
   GpsJamZone,
   InternetOutage,
+  KiwiSdrStation,
   LandingPointEntity,
   LayerKey,
   MonitoredAsset,
@@ -42,6 +44,7 @@ import {
   getOutageIcon,
   getSatelliteIcon,
   getShodanIcon,
+  KIWI_SDR_ICON,
   MILITARY_AIRCRAFT_ICON,
   ROCKET_LAUNCH_ICON,
   SHIP_ICON,
@@ -73,6 +76,8 @@ interface Globe3DProps {
   customNotes: CustomNoteMarker[];
   torNodes: TorNodeEntity[];
   gpsJamZones: GpsJamZone[];
+  firmsFires: FirmsHotspot[];
+  kiwiSdrStations: KiwiSdrStation[];
   satellites: SatelliteEntity[];
   flights: FlightAircraft[];
   militaryFlights: FlightAircraft[];
@@ -109,6 +114,8 @@ type DataSourceKey =
   | 'customNotes'
   | 'torNodes'
   | 'gpsJam'
+  | 'firmsFires'
+  | 'kiwiSdr'
   | 'satellites'
   | 'flights'
   | 'military'
@@ -164,6 +171,8 @@ export function Globe3D({
   customNotes,
   torNodes,
   gpsJamZones,
+  firmsFires,
+  kiwiSdrStations,
   satellites,
   flights,
   militaryFlights,
@@ -262,6 +271,8 @@ export function Globe3D({
       'customNotes',
       'torNodes',
       'gpsJam',
+      'firmsFires',
+      'kiwiSdr',
       'satellites',
       'flights',
       'military',
@@ -506,6 +517,8 @@ export function Globe3D({
       'customNotes',
       'torNodes',
       'gpsJam',
+      'firmsFires',
+      'kiwiSdr',
       'satellites',
       'flights',
       'military',
@@ -1429,6 +1442,60 @@ export function Globe3D({
       ent[META_PROP] = { kind: 'gpsjam', data: z };
     });
   }, [gpsJamZones]);
+
+  // 31. Focos de Incendio Satelitales (NASA FIRMS MODIS 24h — puntos limpios sin etiquetas encimadas)
+  useEffect(() => {
+    const ds = dataSourcesRef.current?.firmsFires;
+    if (!ds) return;
+    ds.entities.removeAll();
+    const intenseCol = Cesium.Color.fromCssColorString('#ef4444');
+    const medCol = Cesium.Color.fromCssColorString('#f97316');
+    const warmCol = Cesium.Color.fromCssColorString('#facc15');
+    firmsFires.forEach((f) => {
+      const col = f.frpMw >= 80 ? intenseCol : f.frpMw >= 30 ? medCol : warmCol;
+      const ent = ds.entities.add({
+        position: Cesium.Cartesian3.fromDegrees(f.lon, f.lat, 180),
+        point: {
+          pixelSize: f.frpMw >= 80 ? 8 : f.frpMw >= 30 ? 6.5 : 5,
+          color: col,
+          outlineColor: Cesium.Color.fromCssColorString('#1c0802'),
+          outlineWidth: 1.2,
+          disableDepthTestDistance: 80_000,
+        },
+      }) as Cesium.Entity & { [META_PROP]?: SelectedEntity };
+      ent[META_PROP] = { kind: 'fire', data: f };
+    });
+  }, [firmsFires]);
+
+  // 32. Receptores de Radio Onda Corta / Aviación (KiwiSDR públicos)
+  useEffect(() => {
+    const ds = dataSourcesRef.current?.kiwiSdr;
+    if (!ds) return;
+    ds.entities.removeAll();
+    kiwiSdrStations.forEach((st) => {
+      const ent = ds.entities.add({
+        position: Cesium.Cartesian3.fromDegrees(st.lon, st.lat, 180),
+        billboard: {
+          image: KIWI_SDR_ICON,
+          width: 22,
+          height: 22,
+          disableDepthTestDistance: 80_000,
+        },
+        label: {
+          text: `SDR · ${st.location.slice(0, 26)}`,
+          font: '600 9.5px "JetBrains Mono", monospace',
+          fillColor: Cesium.Color.fromCssColorString('#5eead4'),
+          showBackground: true,
+          backgroundColor: Cesium.Color.fromCssColorString('#041c1a').withAlpha(0.86),
+          backgroundPadding: new Cesium.Cartesian2(5, 2),
+          pixelOffset: new Cesium.Cartesian2(0, -18),
+          distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, 2_600_000),
+          disableDepthTestDistance: 80_000,
+        },
+      }) as Cesium.Entity & { [META_PROP]?: SelectedEntity };
+      ent[META_PROP] = { kind: 'sdr', data: st };
+    });
+  }, [kiwiSdrStations]);
 
   return (
     <div className={`relative w-full h-full ${interactionMode !== 'normal' ? 'cursor-crosshair' : ''}`}>

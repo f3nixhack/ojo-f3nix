@@ -28,7 +28,7 @@
 
 ### Opción A — Instalador / Portable para Windows (`.exe`) *(Recomendado — no requiere Node.js)*
 1. Entrá a la sección **[Releases](../../releases)** de este repositorio.
-2. Descargá **`Ojo-F3nix-Setup-1.1.0.exe`** (instalador clásico) o **`Ojo-F3nix-Portable-1.1.0.exe`** (sin instalar).
+2. Descargá **`Ojo-F3nix-Setup-1.2.0.exe`** (instalador clásico) o **`Ojo-F3nix-Portable-1.2.0.exe`** (sin instalar).
 3. Hacé doble clic y listo. *(Si Windows SmartScreen muestra aviso por ser software independiente sin firma paga, hacé clic en **Más información → Ejecutar de todas formas**).*
 
 ### Opción B — Desde el código fuente con 1 clic (Windows / Mac / Linux)
@@ -65,7 +65,7 @@ npm run start
 ### Espacio, Aviación, Clima & Herramientas
 - **Vuelos ADS-B civiles y militares públicos** (`adsb.lol`) con auto-escaneo al mover el mapa, buscador por Callsign, **Rastros 3D** y **Seguimiento en 3D (Camera Lock)**.
 - **Satélites SGP4 en vivo** (`CelesTrak` / ISS) con **predictor de próximos pasos de la ISS sobre tu ciudad**, **Zonas de Interferencia GPS (`GPSJam` hexágonos H3)**, **Próximos Lanzamientos Espaciales** (`Launch Library 2`), **Clima Espacial & Óvalo Auroral 3D** (`NOAA SWPC`) y **Barcos AIS** (`Digitraffic`).
-- **Clima Mundial + Calidad del Aire (AQI / PM2.5 / UV) + Hora Local Exacta y Amanecer/Atardecer + Precipitación NASA IMERG / RainViewer** + **Día/Noche solar real**, **Sismos USGS** e **Incendios/Tormentas NASA EONET**.
+- **Clima Mundial + Calidad del Aire (AQI / PM2.5 / UV) + Clima Marítimo (`Open-Meteo Marine`: olas y temp. del mar en costas y barcos) + Hora Local Exacta y Amanecer/Atardecer + Precipitación NASA IMERG / RainViewer** + **Día/Noche solar real**, **Sismos USGS**, **Focos de Incendio Satelitales (`NASA FIRMS 24h`)**, **Receptores de Radio Onda Corta / Aviación (`KiwiSDR`)** e **Incendios/Tormentas NASA EONET**.
 - **Centro de Mando (`Útiles`)**: Buscador Global de Ciudades (OSM), **Radios en Vivo del Mundo**, **Modo Patrulla Automática**, **Modo TV / Segundo Monitor con Ticker en Español**, **Botón Compartir Vista (Link Directo)**, **Regla 3D**, **Geocercas**, **Notas Propias** y **Captura Táctica PNG**.
 
 ---
