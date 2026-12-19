@@ -1,12 +1,16 @@
 import { useState } from 'react';
-import { Building2, Cloud, Send, Settings, Video, X } from 'lucide-react';
-import type { IntegrationSettings } from '../types/geoeye';
+import { ArrowUpCircle, Building2, Cloud, RefreshCw, Send, Settings, Video, X } from 'lucide-react';
+import type { AppUpdateInfo, IntegrationSettings } from '../types/geoeye';
 import { sendTelegramAlert } from '../lib/api';
 
 interface IntegrationsModalProps {
   isOpen: boolean;
   onClose: () => void;
   settings: IntegrationSettings;
+  updateInfo: AppUpdateInfo | null;
+  isCheckingUpdate: boolean;
+  onCheckUpdate: () => void;
+  onOpenUpdateModal: () => void;
   onSave: (next: IntegrationSettings) => void;
   onOpenSupabase: () => void;
 }
@@ -15,6 +19,10 @@ export function IntegrationsModal({
   isOpen,
   onClose,
   settings,
+  updateInfo,
+  isCheckingUpdate,
+  onCheckUpdate,
+  onOpenUpdateModal,
   onSave,
   onOpenSupabase,
 }: IntegrationsModalProps) {
@@ -180,6 +188,45 @@ export function IntegrationsModal({
                 className="accent-emerald-400"
               />
             </label>
+          </div>
+
+          {/* 5. Actualizaciones desde GitHub */}
+          <div className="p-3.5 rounded-xl bg-slate-900/75 border border-slate-800 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 font-bold text-emerald-300">
+                <ArrowUpCircle className="w-4 h-4 shrink-0" />
+                Actualizaciones de Ojo F3nix (v{updateInfo?.currentVersion ?? '1.0.0'})
+              </div>
+              <div className="text-[10px] text-slate-400 mt-0.5">
+                {updateInfo?.updateAvailable
+                  ? `Nueva versión v${updateInfo.latestVersion} disponible para descargar.`
+                  : 'Comprueba automáticamente nuevas versiones en GitHub Releases.'}
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {updateInfo?.updateAvailable ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenUpdateModal();
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-bold hover:bg-emerald-400 cursor-pointer"
+                >
+                  Actualizar v{updateInfo.latestVersion}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isCheckingUpdate}
+                  onClick={onCheckUpdate}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-cyan-300 hover:border-cyan-400/50 font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isCheckingUpdate ? 'animate-spin' : ''}`} />
+                  {isCheckingUpdate ? 'Buscando...' : 'Buscar actualización'}
+                </button>
+              )}
+            </div>
           </div>
         </div>
 

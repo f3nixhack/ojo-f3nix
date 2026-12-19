@@ -29,4 +29,15 @@ await build({
   external: ['electron', 'vite'],
 });
 
-console.log('Built dist-server/prodServer.mjs and dist-electron/main.cjs');
+// 3. Preload seguro de Electron (`dist-electron/preload.cjs`)
+await build({
+  entryPoints: [path.join(root, 'electron', 'preload.ts')],
+  bundle: true,
+  platform: 'node',
+  target: 'node20',
+  format: 'cjs',
+  outfile: path.join(root, 'dist-electron', 'preload.cjs'),
+  external: ['electron'],
+});
+
+console.log('Built dist-server/prodServer.mjs, dist-electron/main.cjs and dist-electron/preload.cjs');

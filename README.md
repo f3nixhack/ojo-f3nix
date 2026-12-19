@@ -31,6 +31,7 @@ Requiere tener instalado [Node.js 20+](https://nodejs.org/es):
 1. Descargá el repositorio (`Code → Download ZIP` o `git clone`).
 2. En **Windows**, hacé doble clic en **`INICIAR-OJO-F3NIX.bat`** (instala, compila y abre Ojo F3nix en tu navegador automáticamente).
 3. En **Mac / Linux**, ejecutá `./iniciar-ojo-f3nix.sh`.
+4. **Actualizaciones automáticas:** Ojo F3nix avisa automáticamente en pantalla cuando sale una nueva versión en GitHub (con descarga directa en 1 clic en el `.exe`, o doble clic en **`ACTUALIZAR-OJO-F3NIX.bat`** si usás el código fuente).
 
 También podés iniciarlo manualmente desde terminal:
 ```bash

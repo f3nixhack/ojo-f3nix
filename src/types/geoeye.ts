@@ -466,3 +466,18 @@ export interface FlyToTarget {
   headingDeg?: number;
   nonce: number;
 }
+
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseName: string;
+  releaseNotes: string;
+  releaseUrl: string;
+  installerUrl: string | null;
+  installerName: string | null;
+  portableUrl: string | null;
+  portableName: string | null;
+  publishedAt: string | null;
+  checkedAt: string;
+}

@@ -1,8 +1,114 @@
 import type { Plugin, ViteDevServer } from 'vite';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import fs from 'node:fs';
 import net from 'node:net';
+import path from 'node:path';
 import tls from 'node:tls';
 import { resolveCountryCoords, resolvePlaceFromText, translateCountryFragment } from './geoCentroids';
+
+const GITHUB_REPO = 'f3nixhack/ojo-f3nix';
+
+function getCurrentAppVersion(): string {
+  try {
+    const candidates = [
+      path.resolve(process.cwd(), 'package.json'),
+      typeof __dirname !== 'undefined' ? path.resolve(__dirname, '..', 'package.json') : '',
+    ].filter(Boolean);
+    for (const p of candidates) {
+      if (fs.existsSync(p)) {
+        const pkg = JSON.parse(fs.readFileSync(p, 'utf8')) as { version?: string };
+        if (pkg.version) return pkg.version.replace(/^v/i, '');
+      }
+    }
+  } catch {}
+  return '1.0.0';
+}
+
+function isNewerSemver(latest: string, current: string): boolean {
+  const a = latest.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const b = current.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const va = a[i] ?? 0;
+    const vb = b[i] ?? 0;
+    if (va > vb) return true;
+    if (va < vb) return false;
+  }
+  return false;
+}
+
+async function handleAppUpdateCheck(force: boolean, res: ServerResponse) {
+  const currentVersion = getCurrentAppVersion();
+  const cacheKey = 'app:update-check';
+  if (!force) {
+    const cached = getCached<Record<string, unknown>>(cacheKey);
+    if (cached) return sendJson(res, 200, cached);
+  }
+
+  const basePayload = {
+    currentVersion,
+    latestVersion: currentVersion,
+    updateAvailable: false,
+    releaseName: `Ojo F3nix v${currentVersion}`,
+    releaseNotes: 'Tenés instalada la última versión disponible.',
+    releaseUrl: `https://github.com/${GITHUB_REPO}/releases`,
+    installerUrl: null as string | null,
+    installerName: null as string | null,
+    portableUrl: null as string | null,
+    portableName: null as string | null,
+    publishedAt: null as string | null,
+    checkedAt: new Date().toISOString(),
+  };
+
+  try {
+    const r = await fetchWithTimeout(
+      `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`,
+      {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': `Ojo-F3nix/${currentVersion}`,
+        },
+      },
+      7000,
+    );
+    if (r.ok) {
+      const rel = (await r.json()) as {
+        tag_name?: string;
+        name?: string;
+        body?: string;
+        html_url?: string;
+        published_at?: string;
+        assets?: Array<{ name?: string; browser_download_url?: string }>;
+      };
+      const latestVersion = (rel.tag_name || currentVersion).replace(/^v/i, '');
+      const assets = Array.isArray(rel.assets) ? rel.assets : [];
+      const setupAsset = assets.find((a) => /setup.*\.exe$/i.test(a.name || ''));
+      const portableAsset = assets.find((a) => /portable.*\.exe$/i.test(a.name || ''));
+      const anyExe = assets.find((a) => /\.exe$/i.test(a.name || ''));
+
+      const payload = {
+        currentVersion,
+        latestVersion,
+        updateAvailable: isNewerSemver(latestVersion, currentVersion),
+        releaseName: rel.name || `Ojo F3nix v${latestVersion}`,
+        releaseNotes: (rel.body || '').trim() || `Nueva versión v${latestVersion} disponible en GitHub.`,
+        releaseUrl: rel.html_url || `https://github.com/${GITHUB_REPO}/releases/latest`,
+        installerUrl: setupAsset?.browser_download_url || anyExe?.browser_download_url || null,
+        installerName: setupAsset?.name || anyExe?.name || null,
+        portableUrl: portableAsset?.browser_download_url || null,
+        portableName: portableAsset?.name || null,
+        publishedAt: rel.published_at || null,
+        checkedAt: new Date().toISOString(),
+      };
+      setCached(cacheKey, payload, 15 * 60 * 1000);
+      return sendJson(res, 200, payload);
+    }
+  } catch {
+    // Sin conexión o sin release publicado aún
+  }
+
+  setCached(cacheKey, basePayload, 5 * 60 * 1000);
+  return sendJson(res, 200, basePayload);
+}
 
 interface CacheEntry {
   expiresAt: number;
@@ -2677,6 +2783,11 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
     }
     if (url.pathname === '/api/telegram-notify') {
       await handleTelegramNotify(req, res);
+      return true;
+    }
+    if (url.pathname === '/api/app/update-check') {
+      const force = url.searchParams.get('force') === '1';
+      await handleAppUpdateCheck(force, res);
       return true;
     }
     if (url.pathname.startsWith('/api/feeds/')) {

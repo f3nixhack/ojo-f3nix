@@ -1,5 +1,6 @@
 import { getEdgeFunctionsBaseUrl, isSupabaseConfigured } from './supabase';
 import type {
+  AppUpdateInfo,
   CameraFeed,
   CisaKevItem,
   CveDetail,
@@ -382,4 +383,14 @@ export async function sendTelegramAlert(botToken: string, chatId: string, text: 
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Error enviando alerta a Telegram');
+}
+
+export async function checkAppUpdate(force = false): Promise<AppUpdateInfo | null> {
+  try {
+    const res = await fetch(`/api/app/update-check${force ? '?force=1' : ''}`);
+    if (!res.ok) return null;
+    return (await res.json()) as AppUpdateInfo;
+  } catch {
+    return null;
+  }
 }

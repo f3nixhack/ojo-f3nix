@@ -3,6 +3,7 @@ import type { User } from '@supabase/supabase-js';
 import {
   Activity,
   Anchor,
+  ArrowUpCircle,
   Bell,
   Building2,
   Cable,
@@ -55,8 +56,10 @@ import { CorrelationCard } from './components/CorrelationCard';
 import { AlertsModal } from './components/AlertsModal';
 import { IntegrationsModal } from './components/IntegrationsModal';
 import { RadioModal } from './components/RadioModal';
+import { UpdateModal } from './components/UpdateModal';
 import {
   auditShodanTarget,
+  checkAppUpdate,
   fetchCisaKev,
   fetchCyberThreats,
   fetchDotCameras,
@@ -95,6 +98,7 @@ import {
 } from './lib/supabase';
 import { DEFAULT_PUBLIC_CAMERAS, FLY_PRESETS, INITIAL_STARTER_ASSETS } from './data/presets';
 import type {
+  AppUpdateInfo,
   AssetDiff,
   AssetSnapshot,
   BaseMapMode,
@@ -320,6 +324,9 @@ export default function App() {
   const [supabaseModalOpen, setSupabaseModalOpen] = useState(false);
   const [integrationsOpen, setIntegrationsOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [user, setUser] = useState<User | null>(null);
 
   // Shodan quick-audit state
@@ -413,6 +420,35 @@ export default function App() {
     const id = setInterval(() => setClockUtc(new Date().toISOString().slice(11, 19)), 1000);
     return () => clearInterval(id);
   }, []);
+
+  // Chequeo automático de actualizaciones en GitHub Releases (silencioso al abrir)
+  const handleCheckUpdate = useCallback(
+    async (manual = false) => {
+      setIsCheckingUpdate(true);
+      const info = await checkAppUpdate(manual);
+      setIsCheckingUpdate(false);
+      if (info) {
+        setUpdateInfo(info);
+        if (manual) {
+          if (info.updateAvailable) {
+            setUpdateModalOpen(true);
+          } else {
+            showToast(`✓ Ojo F3nix v${info.currentVersion} está actualizado al día.`, 'ok');
+          }
+        }
+      } else if (manual) {
+        showToast('No se pudo consultar GitHub Releases. Verificá tu conexión.', 'err');
+      }
+    },
+    [showToast],
+  );
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      handleCheckUpdate(false);
+    }, 3500);
+    return () => clearTimeout(t);
+  }, [handleCheckUpdate]);
 
   const triggerFlyTo = useCallback((lat: number, lon: number, height = 140_000, pitchDeg = -89) => {
     setTrackTarget(null);
@@ -1806,6 +1842,17 @@ export default function App() {
             {socAlerts.length}
           </button>
 
+          {updateInfo?.updateAvailable && (
+            <button
+              onClick={() => setUpdateModalOpen(true)}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-[0_0_12px_rgba(16,185,129,0.5)] cursor-pointer whitespace-nowrap"
+              title={`Nueva versión v${updateInfo.latestVersion} disponible en GitHub`}
+            >
+              <ArrowUpCircle className="w-3.5 h-3.5" />
+              v{updateInfo.latestVersion}
+            </button>
+          )}
+
           <button
             onClick={() => setIntegrationsOpen(true)}
             className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold bg-slate-900 border border-slate-700 text-slate-300 hover:border-cyan-400/50 hover:text-white cursor-pointer whitespace-nowrap"
@@ -2486,7 +2533,7 @@ export default function App() {
                 selected={selected}
                 pinnedCameraIds={pinnedCameraIds}
                 isScanning={isScanning}
-                pauseEmbeds={opsWallOpen || edgeAiOpen || supabaseModalOpen || integrationsOpen || alertsOpen || radioOpen}
+                pauseEmbeds={opsWallOpen || edgeAiOpen || supabaseModalOpen || integrationsOpen || alertsOpen || radioOpen || updateModalOpen}
                 trackTarget={trackTarget}
                 onClose={() => setSelected(null)}
                 onFlyTo={(lat, lon, height) => triggerFlyTo(lat, lon, height)}
@@ -2727,11 +2774,23 @@ export default function App() {
         isOpen={integrationsOpen}
         onClose={() => setIntegrationsOpen(false)}
         settings={settings}
+        updateInfo={updateInfo}
+        isCheckingUpdate={isCheckingUpdate}
+        onCheckUpdate={() => handleCheckUpdate(true)}
+        onOpenUpdateModal={() => setUpdateModalOpen(true)}
         onSave={(next) => {
           setSettings(next);
           showToast('Configuración guardada localmente', 'ok');
         }}
         onOpenSupabase={() => setSupabaseModalOpen(true)}
+      />
+
+      <UpdateModal
+        isOpen={updateModalOpen}
+        onClose={() => setUpdateModalOpen(false)}
+        updateInfo={updateInfo}
+        isChecking={isCheckingUpdate}
+        onCheckNow={() => handleCheckUpdate(true)}
       />
 
       <SupabaseModal
