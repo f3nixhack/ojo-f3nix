@@ -30,7 +30,7 @@
 
 ### Opción A — Instalador / Portable para Windows (`.exe`) *(Recomendado — no requiere Node.js)*
 1. Entrá a la sección **[Releases](../../releases)** de este repositorio.
-2. Descargá **`Ojo-F3nix-Setup-1.4.1.exe`** (instalador clásico) o **`Ojo-F3nix-Portable-1.4.1.exe`** (sin instalar).
+2. Descargá **`Ojo-F3nix-Setup-1.5.0.exe`** (instalador clásico) o **`Ojo-F3nix-Portable-1.5.0.exe`** (sin instalar).
 3. Hacé doble clic y listo. *(Si Windows SmartScreen muestra aviso por ser software independiente sin firma paga, hacé clic en **Más información → Ejecutar de todas formas**).*
 
 ### Opción B — Desde el código fuente con 1 clic (Windows / Mac / Linux)
@@ -56,7 +56,7 @@ npm run start
 - **Reputación IP & Vulnerabilidades Explotadas Hoy (`CISA KEV` + `Blocklist.de` + `abuse.ch`)**, traducidas al español.
 - **Centro "¿Estoy Seguro?" para todos:** verificador privado de **contraseñas filtradas (`HaveIBeenPwned` k-Anonymity local)**, **generador de claves seguras** y verificador de **Phishing / Malware en vivo** (`OpenPhish` + `URLhaus` + `Blocklist`).
 - **Modo Móvil Responsive & App Android nativa (`android/`, API 36):** barra inferior táctil (`Capas`, `Mi Ciudad`, `Cámaras`, `Seguridad`, `Útiles`), optimización GPU WebGL para teléfonos, integración AdMob/UMP aislada (`debug` pruebas / `release` Play Store) y página oficial de Privacidad (`/privacidad`).
-- **Botón `📍 Mi Ciudad` + Pronóstico 12 hs:** resumen personalizado con clima actual, alerta de lluvia por hora, próximo paso de la ISS, sismo más cercano, vuelos cercanos y auditoría de tu IP.
+- **Centro `📍 Mi Ciudad · Clima 7 Días` (Mundial):** buscador instantáneo de cualquier ciudad del planeta (`Open-Meteo` en español), **ciudades favoritas guardadas**, clima actual (ST, humedad, viento/ráfagas, UV, AQI, amanecer/ocaso), **tira horaria 24 hs + alerta de lluvia**, **pronóstico extendido 7 días** con barras visuales, próximo paso de la ISS y botón **`Volar 3D + Radar`**.
 - **Monitor Dólar AR (`DolarApi`) & Cripto (`CoinGecko`) en vivo**, **Radar "¿Tembló recién?" (LatAm y Mundo)**, **Zapping Mundial de Cámaras** con filtros amigables y **Guía de Bienvenida Rápida** para nuevos visitantes.
 - **Semáforo de Caídas de Servicios Globales** en vivo (Cloudflare, GitHub, Discord, OpenAI, Vercel, Supabase y Reddit).
 - **Mapa 3D de Subdominios** (`crt.sh` + DoH) e **Informes Tácticos en Markdown (`.md`)** descargables.

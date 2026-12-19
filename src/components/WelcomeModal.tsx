@@ -115,7 +115,7 @@ export function WelcomeModal({
               />
               No volver a mostrar al inicio
             </label>
-            <span className="font-mono text-[10px] text-slate-500">v1.4.1 · Stack $0</span>
+            <span className="font-mono text-[10px] text-slate-500">v1.5.0 · Stack $0</span>
           </div>
         </div>
       </div>

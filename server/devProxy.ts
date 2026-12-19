@@ -2260,9 +2260,9 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
       try {
         const [r, aqRes, marine] = await Promise.all([
           fetchWithTimeout(
-            `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,surface_pressure&hourly=temperature_2m,precipitation_probability,weather_code&forecast_hours=12&daily=sunrise,sunset&forecast_days=1&timezone=auto`,
+            `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,cloud_cover,wind_speed_10m,wind_gusts_10m,wind_direction_10m,surface_pressure&hourly=temperature_2m,precipitation_probability,weather_code&forecast_hours=24&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,uv_index_max,sunrise,sunset&forecast_days=7&timezone=auto`,
             {},
-            6500,
+            7000,
           ),
           fetchWithTimeout(
             `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}&current=european_aqi,pm2_5,uv_index`,
@@ -2282,12 +2282,40 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
               precipitation_probability?: number[];
               weather_code?: number[];
             };
-            daily?: { sunrise?: string[]; sunset?: string[] };
+            daily?: {
+              time?: string[];
+              weather_code?: number[];
+              temperature_2m_max?: number[];
+              temperature_2m_min?: number[];
+              precipitation_sum?: number[];
+              precipitation_probability_max?: number[];
+              wind_speed_10m_max?: number[];
+              uv_index_max?: number[];
+              sunrise?: string[];
+              sunset?: string[];
+            };
           };
           const aqJson = aqRes && aqRes.ok ? ((await aqRes.json()) as { current?: Record<string, number> }) : null;
           const aqi = typeof aqJson?.current?.european_aqi === 'number' ? Math.round(aqJson.current.european_aqi) : null;
           const pm25 = typeof aqJson?.current?.pm2_5 === 'number' ? Number(aqJson.current.pm2_5.toFixed(1)) : null;
-          const uvIndex = typeof aqJson?.current?.uv_index === 'number' ? Number(aqJson.current.uv_index.toFixed(1)) : null;
+          const uvIndex =
+            typeof aqJson?.current?.uv_index === 'number'
+              ? Number(aqJson.current.uv_index.toFixed(1))
+              : typeof j.daily?.uv_index_max?.[0] === 'number'
+                ? Number(j.daily.uv_index_max[0].toFixed(1))
+                : null;
+          const uvLabelEs =
+            uvIndex === null
+              ? null
+              : uvIndex < 3
+                ? 'Bajo'
+                : uvIndex < 6
+                  ? 'Moderado'
+                  : uvIndex < 8
+                    ? 'Alto'
+                    : uvIndex < 11
+                      ? 'Muy alto'
+                      : 'Extremo';
           const aqiLabelEs =
             aqi === null
               ? null
@@ -2308,20 +2336,54 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
           const hTemps = j.hourly?.temperature_2m ?? [];
           const hProbs = j.hourly?.precipitation_probability ?? [];
           const hCodes = j.hourly?.weather_code ?? [];
-          const hourlyForecast = hTimes.slice(0, 12).map((t, idx) => ({
+          const hourlyForecast = hTimes.slice(0, 24).map((t, idx) => ({
             hour: String(t).slice(11, 16),
             tempC: Math.round(Number(hTemps[idx] ?? 0)),
             rainProb: Math.round(Number(hProbs[idx] ?? 0)),
             emoji: wmoToSpanish(Number(hCodes[idx] ?? 0)).emoji,
           }));
-          const rainPeak = hourlyForecast.reduce<{ hour: string; rainProb: number } | null>((best, pt) => {
-            if (pt.rainProb < 40) return best;
-            if (!best || pt.rainProb > best.rainProb) return { hour: pt.hour, rainProb: pt.rainProb };
-            return best;
-          }, null);
+          const rainyHours = hourlyForecast.filter((pt) => pt.rainProb >= 40);
+          const rainPeak = rainyHours.reduce<{ hour: string; rainProb: number } | null>(
+            (best, pt) => (!best || pt.rainProb > best.rainProb ? { hour: pt.hour, rainProb: pt.rainProb } : best),
+            null,
+          );
           const rainAlertEs = rainPeak
-            ? `🌧️ Probabilidad de lluvia ${rainPeak.rainProb}% cerca de las ${rainPeak.hour}`
-            : '☀️ Sin lluvias importantes en las próximas 12 hs';
+            ? rainyHours.length >= 2
+              ? `☔ Lluvia probable (${rainPeak.rainProb}%) entre las ${rainyHours[0].hour} y ${rainyHours[rainyHours.length - 1].hour}`
+              : `☔ Probabilidad de lluvia ${rainPeak.rainProb}% cerca de las ${rainPeak.hour}`
+            : '☀️ Sin lluvias importantes en las próximas 24 hs';
+
+          const DAY_NAMES_ES = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+          const dTimes = j.daily?.time ?? [];
+          const dailyForecast = dTimes.slice(0, 7).map((dateStr, idx) => {
+            const dCode = Number(j.daily?.weather_code?.[idx] ?? 0);
+            const dWmo = wmoToSpanish(dCode);
+            let dayLabelEs = idx === 0 ? 'Hoy' : idx === 1 ? 'Mañana' : dateStr;
+            if (idx >= 2) {
+              const dt = new Date(`${dateStr}T12:00:00Z`);
+              if (!Number.isNaN(dt.getTime())) {
+                dayLabelEs = `${DAY_NAMES_ES[dt.getUTCDay()]} ${String(dt.getUTCDate()).padStart(2, '0')}`;
+              }
+            }
+            return {
+              date: dateStr,
+              dayLabelEs,
+              weatherCode: dCode,
+              conditionEs: dWmo.label,
+              emoji: dWmo.emoji,
+              tempMinC: Math.round(Number(j.daily?.temperature_2m_min?.[idx] ?? 0)),
+              tempMaxC: Math.round(Number(j.daily?.temperature_2m_max?.[idx] ?? 0)),
+              rainProbMax: Math.round(Number(j.daily?.precipitation_probability_max?.[idx] ?? 0)),
+              precipitationMm: Number(Number(j.daily?.precipitation_sum?.[idx] ?? 0).toFixed(1)),
+              windMaxKmh: Math.round(Number(j.daily?.wind_speed_10m_max?.[idx] ?? 0)),
+              uvMax:
+                typeof j.daily?.uv_index_max?.[idx] === 'number'
+                  ? Number(j.daily.uv_index_max[idx].toFixed(1))
+                  : null,
+              sunrise: j.daily?.sunrise?.[idx]?.slice(11, 16) || null,
+              sunset: j.daily?.sunset?.[idx]?.slice(11, 16) || null,
+            };
+          });
 
           const station = {
             id: `wx-pt-${lat.toFixed(2)}-${lon.toFixed(2)}`,
@@ -2335,6 +2397,7 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
             cloudCover: Math.round(Number(c.cloud_cover ?? 0)),
             precipitationMm: Number(c.precipitation ?? 0),
             windKmh: Math.round(Number(c.wind_speed_10m ?? 0)),
+            windGustKmh: typeof c.wind_gusts_10m === 'number' ? Math.round(Number(c.wind_gusts_10m)) : null,
             windDir: degToDir(Number(c.wind_direction_10m ?? 0)),
             pressureHpa: Math.round(Number(c.surface_pressure ?? 1013)),
             weatherCode: code,
@@ -2344,6 +2407,7 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
             aqi,
             pm25,
             uvIndex,
+            uvLabelEs,
             aqiLabelEs,
             timezone: j.timezone || null,
             utcOffsetSeconds: typeof j.utc_offset_seconds === 'number' ? j.utc_offset_seconds : null,
@@ -2351,6 +2415,7 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
             sunset: j.daily?.sunset?.[0]?.slice(11, 16) || null,
             marine,
             hourlyForecast,
+            dailyForecast,
             rainAlertEs,
           };
           setCached(pKey, { station }, 5 * 60 * 1000);
@@ -3066,25 +3131,72 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
   if (feed === 'place-search') {
     const q = String(url.searchParams.get('q') ?? '').trim();
     if (q.length < 2) return sendJson(res, 200, { results: [] });
-    const cacheKey = `place:${q.toLowerCase()}`;
+    const cacheKey = `place:v2:${q.toLowerCase()}`;
     const hit = getCached(cacheKey);
     if (hit) return sendJson(res, 200, hit);
     try {
+      // 1) Open-Meteo Geocoding API (gratis, $0, rapidísima, en español)
+      const om = await fetchWithTimeout(
+        `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=7&language=es&format=json`,
+        {},
+        5500,
+      );
+      if (om.ok) {
+        const j = (await om.json()) as {
+          results?: Array<{
+            name?: string;
+            admin1?: string;
+            country?: string;
+            latitude?: number;
+            longitude?: number;
+            feature_code?: string;
+          }>;
+        };
+        const raw = Array.isArray(j.results) ? j.results : [];
+        if (raw.length > 0) {
+          const results = raw
+            .filter((x) => Number.isFinite(Number(x.latitude)) && Number.isFinite(Number(x.longitude)))
+            .map((x) => {
+              const city = x.name || q;
+              const region = x.admin1 || '';
+              const country = x.country || '';
+              const parts = [city, region && region !== city ? region : '', country].filter(Boolean);
+              return {
+                name: parts.join(', '),
+                city,
+                region,
+                country,
+                lat: Number(x.latitude),
+                lon: Number(x.longitude),
+                type: x.feature_code || 'ciudad',
+              };
+            });
+          const payload = { results };
+          setCached(cacheKey, payload, 60 * 60 * 1000);
+          return sendJson(res, 200, payload);
+        }
+      }
+      // 2) Fallback Nominatim (calles, puntos específicos o lugares pequeños)
       const r = await fetchWithTimeout(
         `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&limit=6&accept-language=es`,
-        { headers: { 'User-Agent': 'GeoEye-F3nix/1.0 (OSINT Globe)' } },
+        { headers: { 'User-Agent': 'Ojo-F3nix/1.5 (OSINT Globe)' } },
         6000,
       );
       if (r.ok) {
         const list = (await r.json()) as Array<{ display_name?: string; lat?: string; lon?: string; type?: string }>;
         const results = (Array.isArray(list) ? list : [])
           .filter((x) => Number.isFinite(Number(x.lat)) && Number.isFinite(Number(x.lon)))
-          .map((x) => ({
-            name: x.display_name || q,
-            lat: Number(x.lat),
-            lon: Number(x.lon),
-            type: x.type || 'lugar',
-          }));
+          .map((x) => {
+            const parts = (x.display_name || q).split(',').map((s) => s.trim());
+            return {
+              name: x.display_name || q,
+              city: parts[0] || q,
+              country: parts[parts.length - 1] || '',
+              lat: Number(x.lat),
+              lon: Number(x.lon),
+              type: x.type || 'lugar',
+            };
+          });
         const payload = { results };
         setCached(cacheKey, payload, 60 * 60 * 1000);
         return sendJson(res, 200, payload);

@@ -325,6 +325,9 @@ export interface RadioStation {
 
 export interface PlaceSearchResult {
   name: string;
+  city?: string;
+  country?: string;
+  region?: string;
   lat: number;
   lon: number;
   type: string;
@@ -351,6 +354,7 @@ export interface WeatherStation {
   cloudCover: number;
   precipitationMm: number;
   windKmh: number;
+  windGustKmh?: number | null;
   windDir: string;
   pressureHpa: number;
   weatherCode: number;
@@ -360,6 +364,7 @@ export interface WeatherStation {
   aqi?: number | null;
   pm25?: number | null;
   uvIndex?: number | null;
+  uvLabelEs?: string | null;
   aqiLabelEs?: string | null;
   timezone?: string | null;
   utcOffsetSeconds?: number | null;
@@ -367,6 +372,7 @@ export interface WeatherStation {
   sunset?: string | null;
   marine?: MarineConditions | null;
   hourlyForecast?: HourlyForecastPoint[];
+  dailyForecast?: DailyForecastPoint[];
   rainAlertEs?: string | null;
 }
 
@@ -375,6 +381,30 @@ export interface HourlyForecastPoint {
   tempC: number;
   rainProb: number;
   emoji: string;
+}
+
+export interface DailyForecastPoint {
+  date: string;
+  dayLabelEs: string;
+  weatherCode: number;
+  conditionEs: string;
+  emoji: string;
+  tempMinC: number;
+  tempMaxC: number;
+  rainProbMax: number;
+  precipitationMm: number;
+  windMaxKmh: number;
+  uvMax: number | null;
+  sunrise: string | null;
+  sunset: string | null;
+}
+
+export interface FavoriteCity {
+  id: string;
+  city: string;
+  country: string;
+  lat: number;
+  lon: number;
 }
 
 export interface DolarQuote {

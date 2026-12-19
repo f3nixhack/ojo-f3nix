@@ -3,6 +3,7 @@ import {
   Activity,
   Anchor,
   Cable,
+  Calendar,
   CloudRain,
   Cpu,
   Crosshair,
@@ -50,6 +51,7 @@ interface InspectorPanelProps {
   onTogglePinCamera: (id: string) => void;
   onOpenEdgeAi: (cam?: CameraFeed) => void;
   onToggleTrack: (target: TrackTarget | null) => void;
+  onOpenWeather7d?: (city: string, country: string, lat: number, lon: number) => void;
 }
 
 const RISKY_PORTS = new Set([21, 22, 23, 445, 3389, 5900, 6379, 9200, 27017]);
@@ -157,6 +159,7 @@ export function InspectorPanel({
   onTogglePinCamera,
   onOpenEdgeAi,
   onToggleTrack,
+  onOpenWeather7d,
 }: InspectorPanelProps) {
   const [activeCve, setActiveCve] = useState<CveDetail | null>(null);
   const [loadingCveId, setLoadingCveId] = useState<string | null>(null);
@@ -1214,6 +1217,23 @@ export function InspectorPanel({
                   </div>
                 ))}
               </div>
+            )}
+            {onOpenWeather7d && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenWeather7d(
+                    selected.data.city,
+                    selected.data.country || 'Mundo',
+                    selected.data.lat,
+                    selected.data.lon,
+                  )
+                }
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/50 text-sky-100 font-bold cursor-pointer"
+              >
+                <Calendar className="w-3.5 h-3.5 text-sky-300" />
+                Ver Pronóstico 7 Días + 24 hs
+              </button>
             )}
             <button
               onClick={() => onCorrelate(`Clima ${selected.data.city}`, selected.data.lat, selected.data.lon, 150)}

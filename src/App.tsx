@@ -134,6 +134,7 @@ import type {
   CustomNoteMarker,
   CyberEvent,
   EarthquakeEvent,
+  FavoriteCity,
   FirmsHotspot,
   FlightAircraft,
   FlyToTarget,
@@ -175,6 +176,13 @@ const LS_GEOFENCES_KEY = 'geoeye_f3nix_geofences_v1';
 const LS_SETTINGS_KEY = 'geoeye_f3nix_settings_v1';
 const LS_NOTES_KEY = 'geoeye_f3nix_notes_v1';
 const LS_WELCOME_KEY = 'ojo_f3nix_welcome_seen_v1';
+const LS_FAV_CITIES_KEY = 'ojo_f3nix_favorite_cities_v1';
+
+const DEFAULT_FAVORITE_CITIES: FavoriteCity[] = [
+  { id: 'fav-bsas', city: 'Buenos Aires', country: 'Argentina', lat: -34.6037, lon: -58.3816 },
+  { id: 'fav-cba', city: 'Córdoba', country: 'Argentina', lat: -31.4201, lon: -64.1888 },
+  { id: 'fav-mad', city: 'Madrid', country: 'España', lat: 40.4168, lon: -3.7038 },
+];
 
 const DEFAULT_SETTINGS: IntegrationSettings = {
   telegramBotToken: '',
@@ -336,6 +344,9 @@ export default function App() {
   const [myCityLoading, setMyCityLoading] = useState(false);
   const [myCityLoc, setMyCityLoc] = useState<MyLocationInfo | null>(null);
   const [myCityWeather, setMyCityWeather] = useState<WeatherStation | null>(null);
+  const [favoriteCities, setFavoriteCities] = useState<FavoriteCity[]>(() =>
+    loadJson<FavoriteCity[]>(LS_FAV_CITIES_KEY, DEFAULT_FAVORITE_CITIES),
+  );
   const [ships, setShips] = useState<ShipVessel[]>([]);
   const [cables, setCables] = useState<SubmarineCable[]>([]);
   const [landingPoints, setLandingPoints] = useState<LandingPointEntity[]>([]);
@@ -799,7 +810,46 @@ export default function App() {
     return () => clearInterval(id);
   }, [camZapping, cameras, triggerFlyTo]);
 
-  // Botón "Mi Ciudad": vuela a la ciudad del usuario y arma resumen personalizado en vivo
+  // Cargar clima actual + 24 hs + 7 días + ISS + vuelos de cualquier ciudad del mundo
+  const handleOpenCityWeather = useCallback(
+    async (target: { city: string; country: string; lat: number; lon: number; ip?: string | null }) => {
+      setMyCityOpen(true);
+      setMyCityLoading(true);
+      setMyCityLoc({
+        city: target.city,
+        country: target.country,
+        lat: target.lat,
+        lon: target.lon,
+        ip: target.ip ?? null,
+      });
+      try {
+        triggerFlyTo(target.lat, target.lon, 110_000, -70);
+        lastFlightCenterRef.current = { lat: target.lat, lon: target.lon, ts: Date.now() };
+
+        const [wx, flRes] = await Promise.all([
+          fetchPointWeather(target.lat, target.lon).catch(() => null),
+          fetchFlights(target.lat, target.lon, 220).catch(() => ({ flights: [], source: 'error' })),
+        ]);
+        if (wx) {
+          const namedWx = { ...wx, city: target.city, country: target.country };
+          setMyCityWeather(namedWx);
+          setViewportWeather(namedWx);
+        }
+        if (flRes.flights.length > 0) setFlights(flRes.flights);
+
+        const issTle = parsedTlesRef.current.find((t) => t.name.toUpperCase().includes('ISS'));
+        if (issTle) {
+          setIssPasses(predictIssPasses(issTle, target.lat, target.lon, 48, 4));
+          setIssPassLabel(target.city);
+        }
+      } finally {
+        setMyCityLoading(false);
+      }
+    },
+    [triggerFlyTo],
+  );
+
+  // Botón "Mi Ciudad": detecta ubicación actual y carga Clima 7 días + resumen personalizado
   const handleOpenMyCity = useCallback(async () => {
     setMyCityOpen(true);
     setMyCityLoading(true);
@@ -811,30 +861,48 @@ export default function App() {
         lon: -58.3816,
         ip: null,
       };
-      setMyCityLoc(loc);
-      triggerFlyTo(loc.lat, loc.lon, 110_000, -70);
-      lastFlightCenterRef.current = { lat: loc.lat, lon: loc.lon, ts: Date.now() };
-
-      const [wx, flRes] = await Promise.all([
-        fetchPointWeather(loc.lat, loc.lon).catch(() => null),
-        fetchFlights(loc.lat, loc.lon, 220).catch(() => ({ flights: [], source: 'error' })),
-      ]);
-      if (wx) {
-        const namedWx = { ...wx, city: loc.city, country: loc.country };
-        setMyCityWeather(namedWx);
-        setViewportWeather(namedWx);
-      }
-      if (flRes.flights.length > 0) setFlights(flRes.flights);
-
-      const issTle = parsedTlesRef.current.find((t) => t.name.toUpperCase().includes('ISS'));
-      if (issTle) {
-        setIssPasses(predictIssPasses(issTle, loc.lat, loc.lon, 48, 4));
-        setIssPassLabel(loc.city);
-      }
-    } finally {
+      await handleOpenCityWeather(loc);
+    } catch {
       setMyCityLoading(false);
     }
-  }, [triggerFlyTo]);
+  }, [handleOpenCityWeather]);
+
+  const handleToggleFavoriteCity = useCallback(
+    (target: { city: string; country: string; lat: number; lon: number }) => {
+      setFavoriteCities((prev) => {
+        const exists = prev.some(
+          (f) => Math.abs(f.lat - target.lat) < 0.08 && Math.abs(f.lon - target.lon) < 0.08,
+        );
+        const next = exists
+          ? prev.filter((f) => !(Math.abs(f.lat - target.lat) < 0.08 && Math.abs(f.lon - target.lon) < 0.08))
+          : [
+              {
+                id: `fav-${Date.now()}`,
+                city: target.city,
+                country: target.country,
+                lat: target.lat,
+                lon: target.lon,
+              },
+              ...prev,
+            ].slice(0, 8);
+        try {
+          localStorage.setItem(LS_FAV_CITIES_KEY, JSON.stringify(next));
+        } catch {}
+        showToast(exists ? `Quitada "${target.city}" de favoritas` : `⭐ "${target.city}" guardada en tus favoritas`, 'ok');
+        return next;
+      });
+    },
+    [showToast],
+  );
+
+  const handleFlyWithRadar = useCallback(
+    (lat: number, lon: number, city: string) => {
+      setActiveLayers((prev) => ({ ...prev, weatherRadar: true }));
+      triggerFlyTo(lat, lon, 260_000, -75);
+      showToast(`🌧️ Radar meteorológico activado sobre ${city}`, 'ok');
+    },
+    [triggerFlyTo, showToast],
+  );
 
   // Sismo más cercano para Mi Ciudad
   const nearestMyCityQuake = useMemo(() => {
@@ -2718,30 +2786,49 @@ export default function App() {
                     {placeResults.length > 0 && (
                       <div className="space-y-1 max-h-32 overflow-y-auto pt-1 border-t border-slate-800">
                         {placeResults.map((pl, idx) => (
-                          <button
+                          <div
                             key={`${pl.lat}-${pl.lon}-${idx}`}
-                            type="button"
-                            onClick={() => {
-                              triggerFlyTo(pl.lat, pl.lon, 65_000, -70);
-                              lastFlightCenterRef.current = { lat: pl.lat, lon: pl.lon, ts: Date.now() };
-                              fetchFlights(pl.lat, pl.lon, 220)
-                                .then((r) => {
-                                  if (r.flights.length > 0) setFlights(r.flights);
-                                })
-                                .catch(() => {});
-                              fetchPointWeather(pl.lat, pl.lon)
-                                .then((st) => {
-                                  if (st) setViewportWeather(st);
-                                })
-                                .catch(() => {});
-                              handleCalcIssPassesHere(pl.lat, pl.lon, pl.name.split(',')[0]);
-                              showToast(`Volando a ${pl.name.split(',')[0]}`, 'ok');
-                            }}
-                            className="w-full text-left px-2 py-1 rounded bg-slate-950/90 hover:bg-cyan-500/15 border border-slate-800 hover:border-cyan-400/40 cursor-pointer"
+                            className="flex items-center gap-1 rounded bg-slate-950/90 border border-slate-800 hover:border-cyan-400/40 pr-1"
                           >
-                            <div className="font-semibold text-slate-100 truncate">{pl.name.split(',')[0]}</div>
-                            <div className="text-[9px] text-slate-400 truncate">{pl.name}</div>
-                          </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                triggerFlyTo(pl.lat, pl.lon, 65_000, -70);
+                                lastFlightCenterRef.current = { lat: pl.lat, lon: pl.lon, ts: Date.now() };
+                                fetchFlights(pl.lat, pl.lon, 220)
+                                  .then((r) => {
+                                    if (r.flights.length > 0) setFlights(r.flights);
+                                  })
+                                  .catch(() => {});
+                                fetchPointWeather(pl.lat, pl.lon)
+                                  .then((st) => {
+                                    if (st) setViewportWeather(st);
+                                  })
+                                  .catch(() => {});
+                                handleCalcIssPassesHere(pl.lat, pl.lon, pl.city || pl.name.split(',')[0]);
+                                showToast(`Volando a ${pl.city || pl.name.split(',')[0]}`, 'ok');
+                              }}
+                              className="flex-1 min-w-0 text-left px-2 py-1 hover:bg-cyan-500/15 cursor-pointer"
+                            >
+                              <div className="font-semibold text-slate-100 truncate">{pl.city || pl.name.split(',')[0]}</div>
+                              <div className="text-[9px] text-slate-400 truncate">{pl.name}</div>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleOpenCityWeather({
+                                  city: pl.city || pl.name.split(',')[0].trim(),
+                                  country: pl.country || pl.name.split(',').slice(-1)[0]?.trim() || 'Mundo',
+                                  lat: pl.lat,
+                                  lon: pl.lon,
+                                })
+                              }
+                              className="px-1.5 py-1 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 text-sky-200 font-bold text-[9.5px] shrink-0 cursor-pointer"
+                              title="Ver pronóstico actual + 7 días"
+                            >
+                              ☀️ 7d
+                            </button>
+                          </div>
                         ))}
                       </div>
                     )}
@@ -3421,6 +3508,9 @@ export default function App() {
                   setTrackTarget(t);
                   if (t) showToast(`Camera Lock activado: siguiendo a ${t.label} en vivo`, 'ok');
                 }}
+                onOpenWeather7d={(city, country, lat, lon) =>
+                  handleOpenCityWeather({ city, country, lat, lon })
+                }
               />
             </div>
           )}
@@ -3573,10 +3663,10 @@ export default function App() {
             type="button"
             onClick={handleOpenMyCity}
             className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold text-emerald-200 bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/45 cursor-pointer"
-            title="Ver clima, lluvia 12 hs, ISS hoy, sismos y vuelos en tu ciudad"
+            title="Clima actual, pronóstico 7 días, buscador de ciudades, ISS, sismos y vuelos"
           >
             <MapPin className="w-3 h-3 text-emerald-300" />
-            Mi Ciudad
+            Mi Ciudad · Clima 7d
           </button>
           <Globe className="w-3.5 h-3.5 text-cyan-400 mr-0.5 hidden sm:block" />
           {FLY_PRESETS.map((preset) => (
@@ -3858,6 +3948,11 @@ export default function App() {
         issPasses={issPasses}
         nearestQuake={nearestMyCityQuake}
         nearbyFlightsCount={flights.length}
+        favoriteCities={favoriteCities}
+        onSelectCity={(c) => handleOpenCityWeather(c)}
+        onResetMyLocation={handleOpenMyCity}
+        onToggleFavoriteCity={handleToggleFavoriteCity}
+        onFlyWithRadar={handleFlyWithRadar}
         onAuditMyIp={() => handleAuditTarget('mi-ip')}
         onShareCity={handleShareView}
       />
