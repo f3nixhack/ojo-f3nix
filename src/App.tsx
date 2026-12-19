@@ -2484,6 +2484,24 @@ export default function App() {
                       </div>
                     )}
                   </div>
+
+                  {/* Acceso rápido a App de Escritorio Windows (.exe) cuando se usa desde navegador web */}
+                  {!window.ojoF3nixDesktop?.isDesktop && (
+                    <a
+                      href="https://github.com/f3nixhack/ojo-f3nix/releases/latest"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-emerald-950/35 hover:bg-emerald-950/55 border border-emerald-500/35 text-emerald-200 transition"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-[11px]">Descargar App Windows (.exe)</div>
+                        <div className="text-[9.5px] text-emerald-300/80">
+                          Gratis · Incluye escaneo LAN y actualizaciones 1-clic
+                        </div>
+                      </div>
+                      <ArrowUpCircle className="w-4 h-4 shrink-0 rotate-180 text-emerald-400" />
+                    </a>
+                  )}
                 </div>
               )}
             </div>

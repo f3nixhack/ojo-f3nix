@@ -7,6 +7,7 @@ import tls from 'node:tls';
 import { resolveCountryCoords, resolvePlaceFromText, translateCountryFragment } from './geoCentroids';
 
 const GITHUB_REPO = 'f3nixhack/ojo-f3nix';
+const IS_PUBLIC_CLOUD = Boolean(process.env.VERCEL || process.env.RENDER || process.env.PUBLIC_WEB_MODE === '1');
 
 function getCurrentAppVersion(): string {
   try {
@@ -475,7 +476,14 @@ function isPrivateLanIpv4(ip: string): boolean {
   const parts = m.slice(1).map(Number);
   if (parts.some((n) => n < 0 || n > 255)) return false;
   const [a, b] = parts;
-  return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168)
+  );
 }
 
 function probeLocalTcpPort(host: string, port: number, timeoutMs = 450): Promise<boolean> {
@@ -540,7 +548,7 @@ async function getCisaKevSet(): Promise<Set<string>> {
   return set;
 }
 
-async function handleShodanAudit(targetParam: string, res: ServerResponse): Promise<void> {
+async function handleShodanAudit(targetParam: string, res: ServerResponse, req?: IncomingMessage): Promise<void> {
   let cleaned = targetParam
     .trim()
     .replace(/^https?:\/\//i, '')
@@ -553,20 +561,39 @@ async function handleShodanAudit(targetParam: string, res: ServerResponse): Prom
     return;
   }
 
-  // Atajo "me" / "mi-ip": detectar automáticamente tu IP pública real y auditarla en Shodan InternetDB
+  // Atajo "me" / "mi-ip": en web pública usa la IP real del visitante (x-forwarded-for); en local usa ipwho.is
   if (cleaned === 'me' || cleaned === 'myip' || cleaned === 'mi-ip') {
-    try {
-      const meRes = await fetchWithTimeout('https://ipwho.is/', {}, 6000);
-      const meGeo = meRes.ok ? ((await meRes.json()) as { ip?: string }) : {};
-      if (!meGeo.ip || !IPV4_REGEX.test(meGeo.ip)) {
+    const xff = req?.headers?.['x-forwarded-for'];
+    const realIpHeader = req?.headers?.['x-real-ip'];
+    const candidate =
+      (Array.isArray(xff) ? xff[0] : xff)?.split(',')[0]?.trim() ||
+      (Array.isArray(realIpHeader) ? realIpHeader[0] : realIpHeader)?.trim() ||
+      '';
+    if (IS_PUBLIC_CLOUD && candidate && IPV4_REGEX.test(candidate) && !isPrivateLanIpv4(candidate)) {
+      cleaned = candidate;
+    } else {
+      try {
+        const meRes = await fetchWithTimeout('https://ipwho.is/', {}, 6000);
+        const meGeo = meRes.ok ? ((await meRes.json()) as { ip?: string }) : {};
+        if (!meGeo.ip || !IPV4_REGEX.test(meGeo.ip)) {
+          sendJson(res, 502, { error: 'No se pudo detectar tu IP pública en este momento.' });
+          return;
+        }
+        cleaned = meGeo.ip;
+      } catch {
         sendJson(res, 502, { error: 'No se pudo detectar tu IP pública en este momento.' });
         return;
       }
-      cleaned = meGeo.ip;
-    } catch {
-      sendJson(res, 502, { error: 'No se pudo detectar tu IP pública en este momento.' });
-      return;
     }
+  }
+
+  // Protección SSRF en modo web pública (nube): bloquear IPs privadas/internas del servidor
+  if (IS_PUBLIC_CLOUD && (cleaned === 'localhost' || isPrivateLanIpv4(cleaned))) {
+    sendJson(res, 400, {
+      error:
+        'En la web pública solo se auditan IPs y dominios públicos. Para escanear tu red local (192.168.x.x), descargá la app Windows (.exe) gratis desde GitHub.',
+    });
+    return;
   }
 
   const cacheKey = `shodan:${cleaned}`;
@@ -2768,7 +2795,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname === '/api/shodan-audit') {
       const target = url.searchParams.get('target') ?? '';
-      await handleShodanAudit(target, res);
+      await handleShodanAudit(target, res, req);
       return true;
     }
     if (url.pathname === '/api/cve-info') {

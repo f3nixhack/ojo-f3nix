@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build && node scripts/build-server.mjs",
+    "build:web": "vite build",
     "start": "node dist-server/prodServer.mjs",
     "electron:start": "npm run build && electron .",
     "dist:win": "node scripts/generate-icon.mjs && npm run build && electron-builder --win",
