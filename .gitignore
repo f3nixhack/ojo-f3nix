@@ -1,0 +1,29 @@
+# Dependencies
+node_modules
+.pnp
+.pnp.*
+
+# Build outputs
+dist
+dist-ssr
+dist-server
+dist-electron
+release
+*.tsbuildinfo
+*.local
+
+# Env files (never commit secrets)
+.env
+.env.local
+.env.*.local
+
+# Editor & OS
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+Thumbs.db
+*.log
+
+# Supabase local temp
+supabase/.temp

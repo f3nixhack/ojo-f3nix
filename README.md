@@ -1,0 +1,62 @@
+# Ojo F3nix — Centro de Operaciones 3D y Ciberseguridad (100% Gratis)
+
+**Ojo F3nix** es una plataforma de visualización geoespacial 3D, inteligencia cibernética (OSINT defensivo), cámaras públicas en vivo y monitoreo planetario en tiempo real, **totalmente en español** y construida sobre un **stack 100% gratuito (`$0`, sin tarjeta de crédito)**.
+
+---
+
+## Descarga e Instalación Rápida (Windows)
+
+### Opción A — Instalador / Portable para Windows (`.exe`) *(Recomendado — no requiere Node.js)*
+1. Entrá a la sección **[Releases](../../releases)** de este repositorio.
+2. Descargá **`Ojo-F3nix-Setup-1.0.0.exe`** (instalador clásico) o **`Ojo-F3nix-Portable-1.0.0.exe`** (sin instalar).
+3. Hacé doble clic y listo. *(Si Windows SmartScreen muestra aviso por ser software independiente sin firma paga, hacé clic en **Más información → Ejecutar de todas formas**).*
+
+### Opción B — Desde el código fuente con 1 clic (Windows / Mac / Linux)
+Requiere tener instalado [Node.js 20+](https://nodejs.org/es):
+1. Descargá el repositorio (`Code → Download ZIP` o `git clone`).
+2. En **Windows**, hacé doble clic en **`INICIAR-OJO-F3NIX.bat`** (instala, compila y abre Ojo F3nix en tu navegador automáticamente).
+3. En **Mac / Linux**, ejecutá `./iniciar-ojo-f3nix.sh`.
+
+También podés iniciarlo manualmente desde terminal:
+```bash
+npm install
+npm run build
+npm run start
+```
+
+---
+
+## Qué incluye Ojo F3nix (todo activable y desactivable por capa)
+
+### Ciberseguridad & Red (100% pasivo y defensivo)
+- **Auditoría Shodan InternetDB + RDAP + DNS (SPF/DMARC) + Headers HTTP + TLS** (sin API key), incluyendo botón rápido **`Mi IP`** e importador de reportes propios **Nmap (`.xml`)**.
+- **Reputación IP & Vulnerabilidades Explotadas Hoy (`CISA KEV` + `Blocklist.de` + `abuse.ch`)**, traducidas al español.
+- **Mapa 3D de Subdominios** (`crt.sh` + DoH) e **Informes Tácticos en Markdown (`.md`)** descargables.
+- **Cables Submarinos + Estaciones de Amarre & IXPs** (TeleGeography, incluyendo Las Toninas y CABASE), **Cortes BGP (Georgia Tech IODA)** y **Noticias de Ciberseguridad y Mundo en español** (INCIBE-CERT, Segu-Info, Hispasec, ESET, BBC Mundo, El País, France 24).
+
+### Cámaras en Vivo, IA Edge & Visión Táctica
+- **60 cámaras públicas reales en vivo** con **conos de visión 3D** (Caltrans LA HLS, Londres TfL MP4, España DGT, Singapur, Hong Kong, Argentina y NASA ISS) + **Muro de Cámaras (Ops Wall)** y soporte para tus propias cámaras CCTV vía **MediaMTX / go2rtc (WebRTC/HLS)**.
+- **IA Edge en tu navegador (`TensorFlow.js COCO-SSD`)** para conteo de autos y personas con gráfico en vivo.
+- **Filtros tácticos GLSL en tiempo real:** Normal, Visión Nocturna (`Noct`), Térmico FLIR (`Térm`) y Radar (`Rad`).
+
+### Espacio, Aviación, Clima & Herramientas
+- **Vuelos ADS-B civiles y militares públicos** (`adsb.lol`) con auto-escaneo al mover el mapa, buscador por Callsign, **Rastros 3D** y **Seguimiento en 3D (Camera Lock)**.
+- **Satélites SGP4 en vivo** (`CelesTrak` / ISS), **Próximos Lanzamientos Espaciales** (`Launch Library 2`), **Clima Espacial & Óvalo Auroral 3D** (`NOAA SWPC`) y **Barcos AIS** (`Digitraffic`).
+- **Clima Mundial + Calidad del Aire (AQI / PM2.5 / UV) + Precipitación NASA IMERG / RainViewer** + **Día/Noche solar real**, **Sismos USGS** e **Incendios/Tormentas NASA EONET**.
+- **Centro de Mando (`Útiles`)**: Buscador Global de Ciudades (OSM), **Radios en Vivo del Mundo**, **Modo Patrulla Automática**, **Regla 3D**, **Geocercas**, **Notas Propias** y **Captura Táctica PNG**.
+
+---
+
+## Integraciones Gratuitas Opcionales (en `Ajustes ⚙️`)
+Todas las claves se guardan **exclusivamente en tu navegador / PC local** y nunca se suben al repositorio:
+- **Cesium Ion Free** (`ion.cesium.com`, sin tarjeta): desbloquea **Edificios 3D OSM reales**.
+- **Windy Webcams API v3** (`api.windy.com`, gratis): suma miles de webcams fijas reales en todo el mundo.
+- **Telegram Bot**: reenvío automático de alertas críticas y geocercas a tu chat.
+- **Supabase + PostGIS Free** (migración incluida en `supabase/migrations/`): guardado en nube y honeypot Realtime opcional.
+
+---
+
+## Uso Responsable y Licencia
+Ojo F3nix está pensado para **monitoreo defensivo, visualización geoespacial, aprendizaje OSINT y auditoría de activos propios o autorizados**. Las cámaras integradas son transmisiones públicas abiertas y las consultas de red son estrictamente pasivas.
+
+Distribuido bajo licencia **MIT** — ver [LICENSE](./LICENSE).

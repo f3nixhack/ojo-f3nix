@@ -1,0 +1,2704 @@
+import type { Plugin, ViteDevServer } from 'vite';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import net from 'node:net';
+import tls from 'node:tls';
+import { resolveCountryCoords, resolvePlaceFromText, translateCountryFragment } from './geoCentroids';
+
+interface CacheEntry {
+  expiresAt: number;
+  data: unknown;
+}
+
+const cache = new Map<string, CacheEntry>();
+
+function getCached<T>(key: string): T | null {
+  const entry = cache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    cache.delete(key);
+    return null;
+  }
+  return entry.data as T;
+}
+
+function setCached(key: string, data: unknown, ttlMs: number): void {
+  cache.set(key, { expiresAt: Date.now() + ttlMs, data });
+}
+
+function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.end(JSON.stringify(payload));
+}
+
+const IPV4_REGEX = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+const DOMAIN_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9.-]{1,251}[a-zA-Z0-9]$/;
+
+function isValidPublicIpv4(ip: string): boolean {
+  const m = ip.match(IPV4_REGEX);
+  if (!m) return false;
+  const parts = m.slice(1).map(Number);
+  if (parts.some((n) => n < 0 || n > 255)) return false;
+  const [a, b] = parts;
+  if (a === 10 || a === 127 || a === 0) return false;
+  if (a === 169 && b === 254) return false;
+  if (a === 172 && b >= 16 && b <= 31) return false;
+  if (a === 192 && b === 168) return false;
+  if (a >= 224) return false;
+  return true;
+}
+
+async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 8500): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'GeoEye-F3nix/1.0 (+https://github.com/geoeye-f3nix)',
+        ...(init.headers ?? {}),
+      },
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function resolveDomain(domain: string): Promise<string | null> {
+  const res = await fetchWithTimeout(
+    `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(domain)}&type=A`,
+    { headers: { Accept: 'application/dns-json' } },
+    5000,
+  );
+  if (!res.ok) return null;
+  const data = (await res.json()) as { Answer?: Array<{ type: number; data: string }> };
+  const answer = (data.Answer ?? []).find((a) => a.type === 1);
+  return answer?.data ?? null;
+}
+
+async function queryDohRecords(name: string, type: 'MX' | 'NS' | 'TXT'): Promise<string[]> {
+  try {
+    const res = await fetchWithTimeout(
+      `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=${type}`,
+      { headers: { Accept: 'application/dns-json' } },
+      3500,
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as { Answer?: Array<{ data: string }> };
+    return (data.Answer ?? []).map((a) => String(a.data ?? '').replace(/^"|"$/g, '').trim()).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+async function fetchDnsSecurity(domain: string) {
+  const [mx, ns, txt, dmarcTxt] = await Promise.all([
+    queryDohRecords(domain, 'MX'),
+    queryDohRecords(domain, 'NS'),
+    queryDohRecords(domain, 'TXT'),
+    queryDohRecords(`_dmarc.${domain}`, 'TXT'),
+  ]);
+  const spf = txt.some((t) => t.toLowerCase().includes('v=spf1'));
+  const dmarc = dmarcTxt.some((t) => t.toLowerCase().includes('v=dmarc1'));
+  return {
+    mx: mx.slice(0, 4),
+    ns: ns.slice(0, 4),
+    spf,
+    dmarc,
+  };
+}
+
+async function fetchRdapInfo(ip: string) {
+  try {
+    const res = await fetchWithTimeout(`https://rdap.org/ip/${encodeURIComponent(ip)}`, {}, 4000);
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      name?: string;
+      handle?: string;
+      startAddress?: string;
+      endAddress?: string;
+      cidr0_cidrs?: Array<{ v4prefix?: string; length?: number }>;
+    };
+    const cidrObj = data.cidr0_cidrs?.[0];
+    const cidr =
+      cidrObj?.v4prefix && cidrObj?.length !== undefined
+        ? `${cidrObj.v4prefix}/${cidrObj.length}`
+        : data.startAddress && data.endAddress
+          ? `${data.startAddress} - ${data.endAddress}`
+          : null;
+    return {
+      name: data.name ?? null,
+      cidr,
+      handle: data.handle ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchHttpSecurityHeaders(domain: string) {
+  try {
+    const res = await fetchWithTimeout(`https://${domain}`, { method: 'HEAD', redirect: 'follow' }, 4000);
+    const h = res.headers;
+    return {
+      server: h.get('server'),
+      hsts: Boolean(h.get('strict-transport-security')),
+      csp: Boolean(h.get('content-security-policy')),
+      xfo: Boolean(h.get('x-frame-options')),
+      xcto: Boolean(h.get('x-content-type-options')),
+      status: res.status,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function translateEnToEs(text: string): Promise<string> {
+  if (!text || text.length < 4) return text;
+  try {
+    const r = await fetchWithTimeout(
+      `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=es&dt=t&q=${encodeURIComponent(text.slice(0, 750))}`,
+      {},
+      3500,
+    );
+    if (!r.ok) return text;
+    const j = (await r.json()) as unknown[];
+    if (Array.isArray(j?.[0])) {
+      const translated = (j[0] as unknown[][])
+        .map((seg) => (Array.isArray(seg) ? String(seg[0] ?? '') : ''))
+        .join('')
+        .trim();
+      return translated || text;
+    }
+  } catch {
+    // fallback original
+  }
+  return text;
+}
+
+function severityToSpanish(sev: string): string {
+  const u = sev.toUpperCase();
+  if (u === 'CRITICAL') return 'CRÍTICA';
+  if (u === 'HIGH') return 'ALTA';
+  if (u === 'MEDIUM') return 'MEDIA';
+  if (u === 'LOW') return 'BAJA';
+  return 'DESCONOCIDA';
+}
+
+function decodeXmlEntities(s: string): string {
+  return s
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;|&#39;|&#x27;/g, "'")
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/<[^>]+>/g, '')
+    .trim();
+}
+
+async function handleCveInfo(cveIdRaw: string, res: ServerResponse): Promise<void> {
+  const cveId = cveIdRaw.trim().toUpperCase();
+  if (!/^CVE-\d{4}-\d{4,7}$/.test(cveId)) {
+    sendJson(res, 400, { error: 'Formato CVE inválido (ej: CVE-2024-3094)' });
+    return;
+  }
+  const cacheKey = `cve:es:${cveId}`;
+  const hit = getCached(cacheKey);
+  if (hit) {
+    sendJson(res, 200, hit);
+    return;
+  }
+
+  try {
+    const r = await fetchWithTimeout(
+      `https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=${encodeURIComponent(cveId)}`,
+      {},
+      6500,
+    );
+    if (r.ok) {
+      const j = (await r.json()) as {
+        vulnerabilities?: Array<{
+          cve?: {
+            published?: string;
+            descriptions?: Array<{ lang?: string; value?: string }>;
+            metrics?: {
+              cvssMetricV31?: Array<{ cvssData?: { baseScore?: number; baseSeverity?: string } }>;
+              cvssMetricV30?: Array<{ cvssData?: { baseScore?: number; baseSeverity?: string } }>;
+              cvssMetricV2?: Array<{ cvssData?: { baseScore?: number }; baseSeverity?: string }>;
+            };
+          };
+        }>;
+      };
+      const cve = j.vulnerabilities?.[0]?.cve;
+      if (cve) {
+        const esDesc = cve.descriptions?.find((d) => d.lang === 'es')?.value;
+        const enDesc = cve.descriptions?.find((d) => d.lang === 'en')?.value;
+        const desc = esDesc || (enDesc ? await translateEnToEs(enDesc) : 'Sin descripción disponible.');
+        const m31 = cve.metrics?.cvssMetricV31?.[0]?.cvssData;
+        const m30 = cve.metrics?.cvssMetricV30?.[0]?.cvssData;
+        const m2 = cve.metrics?.cvssMetricV2?.[0];
+        const score = m31?.baseScore ?? m30?.baseScore ?? m2?.cvssData?.baseScore ?? null;
+        const severity = severityToSpanish(m31?.baseSeverity || m30?.baseSeverity || m2?.baseSeverity || 'UNKNOWN');
+        const payload = {
+          id: cveId,
+          cvss: typeof score === 'number' ? score : null,
+          severity,
+          summary: desc,
+          published: cve.published ?? null,
+          source: 'NVD NIST',
+        };
+        setCached(cacheKey, payload, 24 * 60 * 60 * 1000);
+        sendJson(res, 200, payload);
+        return;
+      }
+    }
+  } catch {
+    // Fall through to CIRCL
+  }
+
+  try {
+    const r = await fetchWithTimeout(`https://cve.circl.lu/api/cve/${encodeURIComponent(cveId)}`, {}, 5500);
+    if (r.ok) {
+      const j = (await r.json()) as { cvss?: number; summary?: string; Published?: string };
+      const score = typeof j.cvss === 'number' ? j.cvss : null;
+      const severity =
+        score === null ? 'DESCONOCIDA' : score >= 9 ? 'CRÍTICA' : score >= 7 ? 'ALTA' : score >= 4 ? 'MEDIA' : 'BAJA';
+      const summary = j.summary ? await translateEnToEs(j.summary) : 'Sin resumen disponible.';
+      const payload = {
+        id: cveId,
+        cvss: score,
+        severity,
+        summary,
+        published: j.Published ?? null,
+        source: 'CIRCL CVE',
+      };
+      setCached(cacheKey, payload, 24 * 60 * 60 * 1000);
+      sendJson(res, 200, payload);
+      return;
+    }
+  } catch {
+    // Ignore
+  }
+
+  sendJson(res, 200, {
+    id: cveId,
+    cvss: null,
+    severity: 'DESCONOCIDA',
+    summary: 'No se pudo consultar NVD/CIRCL en este momento. Abrí el enlace directo a NVD.',
+    published: null,
+    source: 'sin conexión',
+  });
+}
+
+async function fetchDirectTlsInfo(domain: string): Promise<{ ssl_expires_at: string | null; ssl_issuer: string | null }> {
+  return new Promise((resolve) => {
+    try {
+      const sock = tls.connect(
+        {
+          host: domain,
+          port: 443,
+          servername: domain,
+          rejectUnauthorized: false,
+          timeout: 3000,
+        },
+        () => {
+          const cert = sock.getPeerCertificate();
+          sock.end();
+          if (cert && cert.valid_to) {
+            const parsedDate = new Date(cert.valid_to);
+            const issuerObj = cert.issuer as Record<string, string | string[]> | undefined;
+            const rawIssuer = issuerObj?.O || issuerObj?.CN || null;
+            resolve({
+              ssl_expires_at: Number.isNaN(parsedDate.getTime()) ? null : parsedDate.toISOString(),
+              ssl_issuer: Array.isArray(rawIssuer) ? rawIssuer[0] : rawIssuer,
+            });
+          } else {
+            resolve({ ssl_expires_at: null, ssl_issuer: null });
+          }
+        },
+      );
+      sock.on('error', () => resolve({ ssl_expires_at: null, ssl_issuer: null }));
+      sock.on('timeout', () => {
+        sock.destroy();
+        resolve({ ssl_expires_at: null, ssl_issuer: null });
+      });
+    } catch {
+      resolve({ ssl_expires_at: null, ssl_issuer: null });
+    }
+  });
+}
+
+async function fetchSslInfo(domain: string): Promise<{ ssl_expires_at: string | null; ssl_issuer: string | null }> {
+  // 1. Handshake TLS directo (~150ms, certificado real en vivo sin depender de timeouts de crt.sh)
+  const direct = await fetchDirectTlsInfo(domain);
+  if (direct.ssl_expires_at) return direct;
+
+  // 2. Respaldo vía crt.sh si el puerto 443 no respondió
+  try {
+    const res = await fetchWithTimeout(`https://crt.sh/?q=${encodeURIComponent(domain)}&output=json`, {}, 4500);
+    if (!res.ok) return { ssl_expires_at: null, ssl_issuer: null };
+    const certs = (await res.json()) as Array<{ not_after?: string; issuer_name?: string }>;
+    if (!Array.isArray(certs) || certs.length === 0) return { ssl_expires_at: null, ssl_issuer: null };
+    const sorted = certs
+      .filter((c) => c.not_after)
+      .sort((a, b) => new Date(b.not_after!).getTime() - new Date(a.not_after!).getTime());
+    const latest = sorted[0];
+    return {
+      ssl_expires_at: latest?.not_after ?? null,
+      ssl_issuer: latest?.issuer_name ?? null,
+    };
+  } catch {
+    return { ssl_expires_at: null, ssl_issuer: null };
+  }
+}
+
+function computeRiskLevel(ports: number[], cves: string[]): 'low' | 'medium' | 'high' | 'critical' {
+  const riskyPorts = new Set([21, 23, 445, 3389, 5900, 6379, 9200, 27017]);
+  const hasRiskyPort = ports.some((p) => riskyPorts.has(p));
+  if (cves.length >= 5 || (cves.length >= 1 && hasRiskyPort)) return 'critical';
+  if (cves.length >= 1 || hasRiskyPort) return 'high';
+  if (ports.length >= 5) return 'medium';
+  return 'low';
+}
+
+function isPrivateLanIpv4(ip: string): boolean {
+  const m = ip.match(IPV4_REGEX);
+  if (!m) return false;
+  const parts = m.slice(1).map(Number);
+  if (parts.some((n) => n < 0 || n > 255)) return false;
+  const [a, b] = parts;
+  return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+
+function probeLocalTcpPort(host: string, port: number, timeoutMs = 450): Promise<boolean> {
+  return new Promise((resolve) => {
+    const sock = new net.Socket();
+    let done = false;
+    const finish = (open: boolean) => {
+      if (done) return;
+      done = true;
+      sock.destroy();
+      resolve(open);
+    };
+    sock.setTimeout(timeoutMs);
+    sock.once('connect', () => finish(true));
+    sock.once('timeout', () => finish(false));
+    sock.once('error', () => finish(false));
+    sock.connect(port, host);
+  });
+}
+
+async function getBlocklistIpSet(): Promise<Set<string>> {
+  const hit = getCached<Set<string>>('rep:blocklist-set');
+  if (hit) return hit;
+  const set = new Set<string>();
+  const [blRes, feodoRes] = await Promise.all([
+    fetchWithTimeout('https://lists.blocklist.de/lists/all.txt', {}, 6000).catch(() => null),
+    fetchWithTimeout('https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.json', {}, 5000).catch(() => null),
+  ]);
+  if (blRes && blRes.ok) {
+    const txt = await blRes.text();
+    txt.split(/\r?\n/).forEach((line) => {
+      const ip = line.trim();
+      if (ip) set.add(ip);
+    });
+  }
+  if (feodoRes && feodoRes.ok) {
+    try {
+      const list = (await feodoRes.json()) as Array<{ ip_address?: string }>;
+      if (Array.isArray(list)) list.forEach((x) => x.ip_address && set.add(x.ip_address));
+    } catch {}
+  }
+  setCached('rep:blocklist-set', set, 30 * 60 * 1000);
+  return set;
+}
+
+async function getCisaKevSet(): Promise<Set<string>> {
+  const hit = getCached<Set<string>>('rep:cisa-kev-set');
+  if (hit) return hit;
+  const set = new Set<string>();
+  try {
+    const r = await fetchWithTimeout(
+      'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json',
+      {},
+      7000,
+    );
+    if (r.ok) {
+      const j = (await r.json()) as { vulnerabilities?: Array<{ cveID?: string }> };
+      (j.vulnerabilities ?? []).forEach((v) => v.cveID && set.add(v.cveID.toUpperCase()));
+    }
+  } catch {}
+  setCached('rep:cisa-kev-set', set, 6 * 60 * 60 * 1000);
+  return set;
+}
+
+async function handleShodanAudit(targetParam: string, res: ServerResponse): Promise<void> {
+  let cleaned = targetParam
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .split('/')[0]
+    .split(':')[0]
+    .toLowerCase();
+
+  if (!cleaned) {
+    sendJson(res, 400, { error: 'Ingresá una IP (pública o local) o dominio válido (ej: 1.1.1.1 o cloudflare.com)' });
+    return;
+  }
+
+  // Atajo "me" / "mi-ip": detectar automáticamente tu IP pública real y auditarla en Shodan InternetDB
+  if (cleaned === 'me' || cleaned === 'myip' || cleaned === 'mi-ip') {
+    try {
+      const meRes = await fetchWithTimeout('https://ipwho.is/', {}, 6000);
+      const meGeo = meRes.ok ? ((await meRes.json()) as { ip?: string }) : {};
+      if (!meGeo.ip || !IPV4_REGEX.test(meGeo.ip)) {
+        sendJson(res, 502, { error: 'No se pudo detectar tu IP pública en este momento.' });
+        return;
+      }
+      cleaned = meGeo.ip;
+    } catch {
+      sendJson(res, 502, { error: 'No se pudo detectar tu IP pública en este momento.' });
+      return;
+    }
+  }
+
+  const cacheKey = `shodan:${cleaned}`;
+  const hit = getCached(cacheKey);
+  if (hit) {
+    sendJson(res, 200, hit);
+    return;
+  }
+
+  // Si es una IP privada de tu red local (192.168.x.x / 10.x.x.x / 127.0.0.1),
+  // escaneamos puertos locales comunes + la geolocalizamos usando tu IP pública WAN real.
+  if (isPrivateLanIpv4(cleaned)) {
+    const lanPorts = [22, 53, 80, 443, 554, 3389, 8080, 8443];
+    const [portChecks, wanRes] = await Promise.all([
+      Promise.all(lanPorts.map(async (p) => ((await probeLocalTcpPort(cleaned, p)) ? p : null))),
+      fetchWithTimeout('https://ipwho.is/', {}, 6000).catch(() => null),
+    ]);
+    const openPorts = portChecks.filter((p): p is number => p !== null);
+    const wanGeo =
+      wanRes && wanRes.ok
+        ? ((await wanRes.json()) as {
+            ip?: string;
+            latitude?: number;
+            longitude?: number;
+            city?: string;
+            country_code?: string;
+            country?: string;
+            connection?: { org?: string; isp?: string; asn?: number };
+          })
+        : {};
+
+    const result = {
+      target: cleaned,
+      ip_address: cleaned,
+      open_ports: openPorts,
+      cves: [],
+      cpes: [],
+      tags: ['lan-local', ...(wanGeo.ip ? [`wan:${wanGeo.ip}`] : [])],
+      hostnames: wanGeo.ip ? [`WAN Pública: ${wanGeo.ip}`] : ['Red Local (RFC1918)'],
+      lat: typeof wanGeo.latitude === 'number' ? wanGeo.latitude : -34.6037,
+      lon: typeof wanGeo.longitude === 'number' ? wanGeo.longitude : -58.3816,
+      city: wanGeo.city ? `${wanGeo.city} (Red Local LAN)` : 'Red Local LAN',
+      country_code: wanGeo.country_code || 'AR',
+      country: wanGeo.country || 'Local',
+      org: wanGeo.connection?.isp || wanGeo.connection?.org || 'Router / Red Local',
+      asn: wanGeo.connection?.asn ? `AS${wanGeo.connection.asn}` : 'LAN',
+      ssl_expires_at: null,
+      ssl_issuer: null,
+      risk_level: computeRiskLevel(openPorts, []),
+      indexed_by_shodan: false,
+      last_scanned_at: new Date().toISOString(),
+    };
+    setCached(cacheKey, result, 60 * 1000);
+    sendJson(res, 200, result);
+    return;
+  }
+
+  let ip = cleaned;
+  let domain: string | null = null;
+
+  if (!IPV4_REGEX.test(cleaned)) {
+    if (!DOMAIN_REGEX.test(cleaned)) {
+      sendJson(res, 400, { error: 'Formato inválido: usá una IPv4 o un nombre de dominio.' });
+      return;
+    }
+    domain = cleaned;
+    const resolved = await resolveDomain(domain);
+    if (!resolved) {
+      sendJson(res, 404, { error: `No se pudo resolver registro DNS (A) para ${domain}` });
+      return;
+    }
+    ip = resolved;
+  }
+
+  if (!isValidPublicIpv4(ip)) {
+    sendJson(res, 400, { error: 'IP reservada/multicast no auditable.' });
+    return;
+  }
+
+  const [shodanRes, geoRes, sslInfo, rdap, dnsSecurity, httpHeaders, blocklistSet, kevSet] = await Promise.all([
+    fetchWithTimeout(`https://internetdb.shodan.io/${encodeURIComponent(ip)}`, {}, 7000).catch(() => null),
+    fetchWithTimeout(`https://ipwho.is/${encodeURIComponent(ip)}`, {}, 6000).catch(() => null),
+    domain ? fetchSslInfo(domain) : Promise.resolve({ ssl_expires_at: null, ssl_issuer: null }),
+    fetchRdapInfo(ip),
+    domain ? fetchDnsSecurity(domain) : Promise.resolve(null),
+    domain ? fetchHttpSecurityHeaders(domain) : Promise.resolve(null),
+    getBlocklistIpSet(),
+    getCisaKevSet(),
+  ]);
+
+  const shodanData =
+    shodanRes && shodanRes.ok
+      ? ((await shodanRes.json()) as {
+          ports?: number[];
+          vulns?: string[];
+          cpes?: string[];
+          tags?: string[];
+          hostnames?: string[];
+        })
+      : { ports: [], vulns: [], cpes: [], tags: [], hostnames: [] };
+
+  const geoData =
+    geoRes && geoRes.ok
+      ? ((await geoRes.json()) as {
+          latitude?: number;
+          longitude?: number;
+          city?: string;
+          country_code?: string;
+          country?: string;
+          connection?: { org?: string; isp?: string; asn?: number };
+        })
+      : {};
+
+  const openPorts = Array.isArray(shodanData.ports) ? shodanData.ports : [];
+  const cves = Array.isArray(shodanData.vulns) ? shodanData.vulns : [];
+  const cpes = Array.isArray(shodanData.cpes) ? shodanData.cpes : [];
+  const tags = Array.isArray(shodanData.tags) ? shodanData.tags : [];
+  const hostnames = Array.isArray(shodanData.hostnames) ? shodanData.hostnames : [];
+
+  const inBlocklist = blocklistSet.has(ip);
+  const kevCves = cves.filter((c) => kevSet.has(c.toUpperCase()));
+  const repSources = inBlocklist ? ['Blocklist.de / abuse.ch'] : [];
+
+  const result = {
+    target: cleaned,
+    ip_address: ip,
+    open_ports: openPorts,
+    cves,
+    cpes,
+    tags,
+    hostnames,
+    lat: typeof geoData.latitude === 'number' ? geoData.latitude : -34.6037,
+    lon: typeof geoData.longitude === 'number' ? geoData.longitude : -58.3816,
+    city: geoData.city || 'Anycast Global / Desconocida',
+    country_code: geoData.country_code || '??',
+    country: geoData.country || 'Desconocido',
+    org: geoData.connection?.org || geoData.connection?.isp || 'ASN Público',
+    asn: geoData.connection?.asn ? `AS${geoData.connection.asn}` : null,
+    ssl_expires_at: sslInfo.ssl_expires_at,
+    ssl_issuer: sslInfo.ssl_issuer,
+    risk_level: kevCves.length > 0 || inBlocklist ? 'critical' : computeRiskLevel(openPorts, cves),
+    indexed_by_shodan: Boolean(shodanRes && shodanRes.ok),
+    last_scanned_at: new Date().toISOString(),
+    rdap,
+    dns_security: dnsSecurity,
+    http_headers: httpHeaders,
+    reputation: {
+      listed: inBlocklist,
+      sources: repSources,
+      kevCves,
+    },
+    source_tag: 'shodan',
+  };
+
+  setCached(cacheKey, result, 5 * 60 * 1000);
+  sendJson(res, 200, result);
+}
+
+const FALLBACK_TLES = `ISS (ZARYA)
+1 25544U 98067A   26350.50000000  .00016717  00000-0  30120-3 0  9994
+2 25544  51.6416 247.4627 0006703 130.5360 325.0288 15.49815341482012
+CSS (TIANHE)
+1 48274U 21035A   26350.50000000  .00021000  00000-0  24500-3 0  9991
+2 48274  41.4742 112.1430 0004810  85.1120 274.9800 15.59120140318201
+HST (HUBBLE)
+1 20580U 90037B   26350.50000000  .00001800  00000-0  91000-4 0  9995
+2 20580  28.4691  64.3210 0002810 212.1100 147.9500 15.09281420987112
+NOAA 20 (JPSS-1)
+1 43013U 17073A   26350.50000000  .00000120  00000-0  72000-4 0  9993
+2 43013  98.7421  42.1920 0001420  90.1200 269.9800 14.19551200465109
+SENTINEL-2A
+1 40697U 15028A   26350.50000000  .00000095  00000-0  49000-4 0  9998
+2 40697  98.5680  71.4410 0001310  92.1100 268.0200 14.30818120598123
+SAOCOM 1A (CONAE AR)
+1 43641U 18076A   26350.50000000  .00000410  00000-0  51000-4 0  9990
+2 43641  97.8910 315.1200 0001800  91.4200 268.7100 14.82510420442100`;
+
+const FALLBACK_CABLES = {
+  type: 'FeatureCollection',
+  source: 'fallback-backbone',
+  features: [
+    {
+      type: 'Feature',
+      properties: { id: 'firmina', name: 'Firmina (Google — Las Toninas ↔ Myrtle Beach)', color: '#22d3ee' },
+      geometry: {
+        type: 'LineString',
+        coordinates: [
+          [-56.69, -36.48],
+          [-53.2, -35.1],
+          [-46.3, -24.0],
+          [-38.5, -3.7],
+          [-50.0, 12.0],
+          [-68.0, 26.0],
+          [-78.88, 33.68],
+        ],
+      },
+    },
+    {
+      type: 'Feature',
+      properties: { id: 'malbec', name: 'Malbec (GlobeNet/Meta — Las Toninas ↔ Rio/SP)', color: '#38bdf8' },
+      geometry: {
+        type: 'LineString',
+        coordinates: [
+          [-56.69, -36.48],
+          [-51.8, -32.2],
+          [-46.33, -23.96],
+          [-43.17, -22.9],
+        ],
+      },
+    },
+    {
+      type: 'Feature',
+      properties: { id: 'sam1', name: 'SAm-1 (Telxius — Anillo Sudamérica ↔ Miami)', color: '#06b6d4' },
+      geometry: {
+        type: 'LineString',
+        coordinates: [
+          [-56.69, -36.48],
+          [-43.2, -23.0],
+          [-34.9, -8.0],
+          [-66.1, 18.46],
+          [-80.19, 25.76],
+          [-79.9, 9.0],
+          [-77.04, -12.04],
+          [-71.6, -33.04],
+        ],
+      },
+    },
+    {
+      type: 'Feature',
+      properties: { id: 'ellalink', name: 'EllaLink (Fortaleza ↔ Sines, Europa)', color: '#818cf8' },
+      geometry: {
+        type: 'LineString',
+        coordinates: [
+          [-38.54, -3.73],
+          [-26.5, 14.5],
+          [-16.9, 32.6],
+          [-8.87, 37.95],
+        ],
+      },
+    },
+    {
+      type: 'Feature',
+      properties: { id: 'marea', name: 'MAREA (Virginia Beach ↔ Bilbao)', color: '#2dd4bf' },
+      geometry: {
+        type: 'LineString',
+        coordinates: [
+          [-75.97, 36.85],
+          [-55.0, 41.2],
+          [-30.0, 43.0],
+          [-2.93, 43.26],
+        ],
+      },
+    },
+    {
+      type: 'Feature',
+      properties: { id: 'faster', name: 'FASTER (Oregon ↔ Chikura, Japón)', color: '#38bdf8' },
+      geometry: {
+        type: 'LineString',
+        coordinates: [
+          [-124.4, 43.1],
+          [-155.0, 42.5],
+          [-179.5, 40.0],
+          [160.0, 37.5],
+          [139.95, 34.97],
+        ],
+      },
+    },
+    {
+      type: 'Feature',
+      properties: { id: 'equiano', name: 'Equiano (Lisboa ↔ Ciudad del Cabo)', color: '#a78bfa' },
+      geometry: {
+        type: 'LineString',
+        coordinates: [
+          [-9.14, 38.72],
+          [-17.44, 14.69],
+          [3.38, 6.52],
+          [13.23, -8.83],
+          [18.42, -33.92],
+        ],
+      },
+    },
+  ],
+};
+
+function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c) => chunks.push(Buffer.from(c)));
+    req.on('end', () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf-8')));
+      } catch {
+        resolve({});
+      }
+    });
+    req.on('error', () => resolve({}));
+  });
+}
+
+async function handleSubdomains(domainRaw: string, res: ServerResponse): Promise<void> {
+  const domain = domainRaw
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .split('/')[0]
+    .split(':')[0]
+    .toLowerCase();
+
+  if (!DOMAIN_REGEX.test(domain) || IPV4_REGEX.test(domain)) {
+    sendJson(res, 400, { error: 'Ingresá un nombre de dominio válido (ej: cloudflare.com o github.com).' });
+    return;
+  }
+
+  const cacheKey = `subdomains:${domain}`;
+  const hit = getCached(cacheKey);
+  if (hit) return sendJson(res, 200, hit);
+
+  const rootIp = await resolveDomain(domain);
+  const rootGeoRes = rootIp
+    ? await fetchWithTimeout(`https://ipwho.is/${encodeURIComponent(rootIp)}`, {}, 5000).catch(() => null)
+    : null;
+  const rootGeo = rootGeoRes && rootGeoRes.ok ? ((await rootGeoRes.json()) as { latitude?: number; longitude?: number }) : {};
+  const rootLat = typeof rootGeo.latitude === 'number' ? rootGeo.latitude : 37.77;
+  const rootLon = typeof rootGeo.longitude === 'number' ? rootGeo.longitude : -122.41;
+
+  // 1. Subdominios públicos vía crt.sh (rápido 3.5s) + lista estándar de infraestructura vía Cloudflare DoH
+  const subCandidates = new Set<string>([
+    `www.${domain}`,
+    `api.${domain}`,
+    `mail.${domain}`,
+    `cdn.${domain}`,
+    `app.${domain}`,
+    `docs.${domain}`,
+    `status.${domain}`,
+    `blog.${domain}`,
+    `auth.${domain}`,
+    `portal.${domain}`,
+    `vpn.${domain}`,
+    `ns1.${domain}`,
+    `mx.${domain}`,
+    `dev.${domain}`,
+    `cloud.${domain}`,
+    `admin.${domain}`,
+  ]);
+
+  try {
+    const crt = await fetchWithTimeout(`https://crt.sh/?q=%25.${encodeURIComponent(domain)}&output=json`, {}, 3800);
+    if (crt.ok) {
+      const rows = (await crt.json()) as Array<{ name_value?: string }>;
+      if (Array.isArray(rows)) {
+        for (const r of rows.slice(0, 60)) {
+          const names = String(r.name_value ?? '').split(/\r?\n/);
+          for (const n of names) {
+            const clean = n.trim().toLowerCase().replace(/^\*\./, '');
+            if (clean.endsWith(`.${domain}`) && !clean.includes('*') && DOMAIN_REGEX.test(clean)) {
+              subCandidates.add(clean);
+              if (subCandidates.size >= 28) break;
+            }
+          }
+          if (subCandidates.size >= 28) break;
+        }
+      }
+    }
+  } catch {
+    // Ignore crt.sh timeout; DoH fallback candidates still resolve fast
+  }
+
+  // 2. Resolver DNS (A) en paralelo
+  const resolvedList = await Promise.all(
+    Array.from(subCandidates).map(async (sub) => {
+      const ip = await resolveDomain(sub);
+      return ip && isValidPublicIpv4(ip) ? { sub, ip } : null;
+    }),
+  );
+
+  // Deduplicar por subdominio y limitar a 12 nodos distintos para mapa 3D limpio
+  const valid = resolvedList.filter((x): x is { sub: string; ip: string } => Boolean(x)).slice(0, 12);
+  const ipGeoCache = new Map<string, { lat: number; lon: number; city: string; cc: string; org: string }>();
+
+  const uniqueIps = Array.from(new Set(valid.map((v) => v.ip))).slice(0, 10);
+  await Promise.all(
+    uniqueIps.map(async (ip) => {
+      try {
+        const g = await fetchWithTimeout(`https://ipwho.is/${encodeURIComponent(ip)}`, {}, 4500);
+        const geo = g.ok
+          ? ((await g.json()) as {
+              latitude?: number;
+              longitude?: number;
+              city?: string;
+              country_code?: string;
+              connection?: { org?: string; isp?: string };
+            })
+          : {};
+        if (typeof geo.latitude === 'number' && typeof geo.longitude === 'number') {
+          ipGeoCache.set(ip, {
+            lat: geo.latitude,
+            lon: geo.longitude,
+            city: geo.city || 'Edge PoP',
+            cc: geo.country_code || '??',
+            org: geo.connection?.org || geo.connection?.isp || 'ASN',
+          });
+        }
+      } catch {
+        // Ignore
+      }
+    }),
+  );
+
+  const nodes = valid
+    .map((v, idx) => {
+      const g = ipGeoCache.get(v.ip);
+      if (!g) return null;
+      // Pequeño jitter determinístico (0.12°) si varios subdominios comparten misma IP para que se distingan en 3D
+      const jitterLat = ((idx % 4) - 1.5) * 0.14;
+      const jitterLon = (Math.floor(idx / 4) - 1) * 0.18;
+      return {
+        id: `sub-${v.sub}`,
+        subdomain: v.sub,
+        rootDomain: domain,
+        ip: v.ip,
+        lat: g.lat + jitterLat,
+        lon: g.lon + jitterLon,
+        city: g.city,
+        country_code: g.cc,
+        org: g.org,
+        rootLat,
+        rootLon,
+      };
+    })
+    .filter(Boolean);
+
+  const payload = { rootDomain: domain, rootIp, rootLat, rootLon, nodes };
+  setCached(cacheKey, payload, 10 * 60 * 1000);
+  sendJson(res, 200, payload);
+}
+
+async function handleTelegramNotify(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  if (req.method !== 'POST') {
+    sendJson(res, 405, { error: 'Method not allowed' });
+    return;
+  }
+  const body = await readJsonBody(req);
+  const botToken = String(body.botToken ?? '').trim();
+  const chatId = String(body.chatId ?? '').trim();
+  const text = String(body.text ?? '').trim();
+  if (!botToken || !chatId || !text) {
+    sendJson(res, 400, { error: 'Faltan botToken, chatId o text.' });
+    return;
+  }
+  try {
+    const r = await fetchWithTimeout(
+      `https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendMessage`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text,
+          parse_mode: 'HTML',
+          disable_web_page_preview: true,
+        }),
+      },
+      7000,
+    );
+    const j = (await r.json()) as { ok?: boolean; description?: string };
+    if (!r.ok || !j.ok) {
+      sendJson(res, 400, { error: j.description || `Telegram HTTP ${r.status}` });
+      return;
+    }
+    sendJson(res, 200, { ok: true });
+  } catch (e) {
+    sendJson(res, 502, { error: (e as Error).message });
+  }
+}
+
+async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?: IncomingMessage): Promise<void> {
+  if (feed === 'earthquakes') {
+    const hit = getCached('feed:earthquakes');
+    if (hit) return sendJson(res, 200, hit);
+    try {
+      const r = await fetchWithTimeout(
+        'https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson',
+        {},
+        8000,
+      );
+      if (!r.ok) throw new Error(`USGS HTTP ${r.status}`);
+      const data = await r.json();
+      setCached('feed:earthquakes', data, 2 * 60 * 1000);
+      return sendJson(res, 200, data);
+    } catch (e) {
+      return sendJson(res, 200, { type: 'FeatureCollection', features: [], error: (e as Error).message });
+    }
+  }
+
+  if (feed === 'eonet') {
+    const hit = getCached('feed:eonet');
+    if (hit) return sendJson(res, 200, hit);
+    try {
+      const r = await fetchWithTimeout('https://eonet.gsfc.nasa.gov/api/v3/events?status=open&limit=35', {}, 9000);
+      if (!r.ok) throw new Error(`NASA EONET HTTP ${r.status}`);
+      const data = await r.json();
+      setCached('feed:eonet', data, 5 * 60 * 1000);
+      return sendJson(res, 200, data);
+    } catch (e) {
+      return sendJson(res, 200, { events: [], error: (e as Error).message });
+    }
+  }
+
+  if (feed === 'satellites') {
+    const hit = getCached('feed:satellites');
+    if (hit) return sendJson(res, 200, hit);
+    try {
+      const [stationsRes, visualRes] = await Promise.all([
+        fetchWithTimeout('https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&FORMAT=tle', {}, 7000).catch(
+          () => null,
+        ),
+        fetchWithTimeout('https://celestrak.org/NORAD/elements/gp.php?GROUP=visual&FORMAT=tle', {}, 7000).catch(
+          () => null,
+        ),
+      ]);
+      const parts: string[] = [];
+      if (stationsRes && stationsRes.ok) {
+        const txt = (await stationsRes.text()).trim();
+        if (txt.includes('1 ') && txt.includes('2 ')) parts.push(txt);
+      }
+      if (visualRes && visualRes.ok) {
+        const txt = (await visualRes.text()).trim();
+        if (txt.includes('1 ') && txt.includes('2 ')) {
+          // Limitar a primeros 24 satélites brillantes para rendimiento óptimo en 3D
+          parts.push(txt.split(/\r?\n/).slice(0, 72).join('\n'));
+        }
+      }
+      const payload =
+        parts.length > 0
+          ? { tle: parts.join('\n'), source: 'celestrak-live' }
+          : { tle: FALLBACK_TLES, source: 'fallback-tle' };
+      setCached('feed:satellites', payload, 30 * 60 * 1000);
+      return sendJson(res, 200, payload);
+    } catch {
+      return sendJson(res, 200, { tle: FALLBACK_TLES, source: 'fallback-tle' });
+    }
+  }
+
+  if (feed === 'flights') {
+    const lat = Number(url.searchParams.get('lat') ?? '-34.6037');
+    const lon = Number(url.searchParams.get('lon') ?? '-58.3816');
+    const dist = Math.min(250, Math.max(40, Number(url.searchParams.get('dist') ?? '220')));
+    const key = `feed:flights:${lat.toFixed(1)}:${lon.toFixed(1)}:${dist}`;
+    const hit = getCached(key);
+    if (hit) return sendJson(res, 200, hit);
+
+    try {
+      const r = await fetchWithTimeout(
+        `https://api.adsb.lol/v2/lat/${lat.toFixed(3)}/lon/${lon.toFixed(3)}/dist/${dist}`,
+        {},
+        7000,
+      );
+      if (r.ok) {
+        const data = (await r.json()) as { ac?: Array<Record<string, unknown>> };
+        const flights = (data.ac ?? [])
+          .filter((a) => typeof a.lat === 'number' && typeof a.lon === 'number')
+          .slice(0, 120)
+          .map((a) => ({
+            hex: String(a.hex ?? ''),
+            callsign: String(a.flight ?? a.r ?? a.hex ?? 'N/A').trim(),
+            lat: Number(a.lat),
+            lon: Number(a.lon),
+            alt_ft: typeof a.alt_baro === 'number' ? a.alt_baro : typeof a.alt_geom === 'number' ? a.alt_geom : 15000,
+            speed_kt: typeof a.gs === 'number' ? Math.round(a.gs) : 0,
+            heading: typeof a.track === 'number' ? a.track : 0,
+            aircraft_type: String(a.t ?? 'AIR'),
+            registration: String(a.r ?? ''),
+            squawk: a.squawk ? String(a.squawk) : undefined,
+            source: 'adsb.lol',
+          }));
+        const payload = { flights, source: 'adsb.lol', center: { lat, lon } };
+        setCached(key, payload, 15 * 1000);
+        return sendJson(res, 200, payload);
+      }
+    } catch {
+      // Fall through to OpenSky backup
+    }
+
+    try {
+      const dLat = 3.5;
+      const dLon = 4.5;
+      const r2 = await fetchWithTimeout(
+        `https://opensky-network.org/api/states/all?lamin=${(lat - dLat).toFixed(2)}&lomin=${(lon - dLon).toFixed(2)}&lamax=${(lat + dLat).toFixed(2)}&lomax=${(lon + dLon).toFixed(2)}`,
+        {},
+        7000,
+      );
+      if (r2.ok) {
+        const d2 = (await r2.json()) as { states?: unknown[][] };
+        const flights = (d2.states ?? [])
+          .filter((s) => typeof s[5] === 'number' && typeof s[6] === 'number')
+          .slice(0, 100)
+          .map((s) => ({
+            hex: String(s[0] ?? ''),
+            callsign: String(s[1] ?? s[0] ?? 'N/A').trim(),
+            lon: Number(s[5]),
+            lat: Number(s[6]),
+            alt_ft: typeof s[7] === 'number' ? Math.round(Number(s[7]) * 3.28084) : 15000,
+            speed_kt: typeof s[9] === 'number' ? Math.round(Number(s[9]) * 1.94384) : 0,
+            heading: typeof s[10] === 'number' ? Number(s[10]) : 0,
+            aircraft_type: String(s[2] ?? 'ADS-B'),
+            registration: '',
+            source: 'opensky',
+          }));
+        const payload = { flights, source: 'opensky', center: { lat, lon } };
+        setCached(key, payload, 20 * 1000);
+        return sendJson(res, 200, payload);
+      }
+    } catch {
+      // Ignore
+    }
+
+    return sendJson(res, 200, { flights: [], source: 'unavailable', center: { lat, lon } });
+  }
+
+  if (feed === 'cables') {
+    const hit = getCached('feed:cables');
+    if (hit) return sendJson(res, 200, hit);
+    try {
+      const r = await fetchWithTimeout('https://www.submarinecablemap.com/api/v3/cable/cable-geo.json', {}, 12000);
+      if (!r.ok) throw new Error(`TeleGeography HTTP ${r.status}`);
+      const geo = (await r.json()) as {
+        type: string;
+        features?: Array<{
+          type: string;
+          properties: { id?: string; name?: string; color?: string };
+          geometry: { type: string; coordinates: unknown };
+        }>;
+      };
+      // Seleccionar un subconjunto representativo de 95 cables principales con vértices simplificados para 60 FPS en Cesium
+      const features = (geo.features ?? []).slice(0, 95).map((f) => {
+        const simplifyLine = (coords: number[][]) => {
+          if (coords.length <= 24) return coords;
+          const step = Math.ceil(coords.length / 24);
+          return coords.filter((_, idx) => idx % step === 0 || idx === coords.length - 1);
+        };
+        if (f.geometry?.type === 'MultiLineString' && Array.isArray(f.geometry.coordinates)) {
+          const lines = (f.geometry.coordinates as number[][][])
+            .slice(0, 3)
+            .map((line) => simplifyLine(line));
+          return { ...f, geometry: { ...f.geometry, coordinates: lines } };
+        }
+        if (f.geometry?.type === 'LineString' && Array.isArray(f.geometry.coordinates)) {
+          return { ...f, geometry: { ...f.geometry, coordinates: simplifyLine(f.geometry.coordinates as number[][]) } };
+        }
+        return f;
+      });
+      const payload = { type: 'FeatureCollection', source: 'telegeography-live', features };
+      setCached('feed:cables', payload, 12 * 60 * 60 * 1000);
+      return sendJson(res, 200, payload);
+    } catch {
+      setCached('feed:cables', FALLBACK_CABLES, 15 * 60 * 1000);
+      return sendJson(res, 200, FALLBACK_CABLES);
+    }
+  }
+
+  if (feed === 'threats') {
+    const hit = getCached('feed:threats');
+    if (hit) return sendJson(res, 200, hit);
+
+    // Combinar 2 fuentes 100% reales y gratuitas sin API key:
+    // 1. abuse.ch Feodo Tracker (C2 botnets activos)
+    // 2. SANS ISC DShield (Top IPs atacantes globales de las últimas horas)
+    const rawCandidates: Array<{
+      id: string;
+      ip: string;
+      event_type: 'botnet_c2' | 'ssh_bruteforce' | 'port_scan';
+      severity: 'high' | 'critical' | 'medium';
+      dest_port: number;
+      summary: string;
+      created_at: string;
+      countryHint?: string;
+      targetLat: number;
+      targetLon: number;
+    }> = [];
+
+    const [feodoRes, dshieldRes] = await Promise.all([
+      fetchWithTimeout('https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.json', {}, 7000).catch(
+        () => null,
+      ),
+      fetchWithTimeout('https://isc.sans.edu/api/sources/attacks/10?json', {}, 7000).catch(() => null),
+    ]);
+
+    if (feodoRes && feodoRes.ok) {
+      try {
+        const list = (await feodoRes.json()) as Array<{
+          ip_address?: string;
+          port?: number;
+          malware?: string;
+          country?: string;
+          last_online?: string;
+        }>;
+        if (Array.isArray(list)) {
+          list.slice(0, 5).forEach((item, idx) => {
+            if (!item.ip_address) return;
+            rawCandidates.push({
+              id: `feodo-${idx}-${item.ip_address}`,
+              ip: item.ip_address,
+              event_type: 'botnet_c2',
+              severity: 'critical',
+              dest_port: item.port ?? 443,
+              summary: `abuse.ch Feodo C2 activo (${item.malware ?? 'Botnet'})`,
+              created_at: item.last_online || new Date().toISOString(),
+              countryHint: item.country,
+              targetLat: -34.6037,
+              targetLon: -58.3816,
+            });
+          });
+        }
+      } catch {
+        // Ignore parse error
+      }
+    }
+
+    if (dshieldRes && dshieldRes.ok) {
+      try {
+        const list = (await dshieldRes.json()) as Array<{
+          ip?: string;
+          attacks?: number;
+          count?: number;
+          lastseen?: string;
+        }>;
+        const targets = [
+          { lat: -34.6037, lon: -58.3816 }, // Buenos Aires
+          { lat: 40.7128, lon: -74.006 }, // New York
+          { lat: 50.1109, lon: 8.6821 }, // Frankfurt
+        ];
+        if (Array.isArray(list)) {
+          list.slice(0, 9).forEach((item, idx) => {
+            if (!item.ip) return;
+            const t = targets[idx % targets.length];
+            const attacks = Number(item.attacks ?? 0);
+            rawCandidates.push({
+              id: `dshield-${idx}-${item.ip}`,
+              ip: item.ip,
+              event_type: attacks > 5000 ? 'ssh_bruteforce' : 'port_scan',
+              severity: attacks > 5000 ? 'high' : 'medium',
+              dest_port: attacks > 5000 ? 22 : 443,
+              summary: `SANS DShield en vivo · ${attacks.toLocaleString('es-AR')} reportes (${Number(item.count ?? 0).toLocaleString('es-AR')} paq.)`,
+              created_at: item.lastseen || new Date().toISOString(),
+              targetLat: t.lat,
+              targetLon: t.lon,
+            });
+          });
+        }
+      } catch {
+        // Ignore parse error
+      }
+    }
+
+    // Deduplicar IPs y geolocalizar las primeras 10 en paralelo
+    const seen = new Set<string>();
+    const unique = rawCandidates
+      .filter((c) => {
+        if (!isValidPublicIpv4(c.ip) || seen.has(c.ip)) return false;
+        seen.add(c.ip);
+        return true;
+      })
+      .slice(0, 10);
+
+    if (unique.length > 0) {
+      const enriched = await Promise.all(
+        unique.map(async (item) => {
+          try {
+            const g = await fetchWithTimeout(`https://ipwho.is/${encodeURIComponent(item.ip)}`, {}, 5000);
+            const geo = g.ok
+              ? ((await g.json()) as {
+                  success?: boolean;
+                  latitude?: number;
+                  longitude?: number;
+                  city?: string;
+                  country_code?: string;
+                })
+              : {};
+            if (typeof geo.latitude !== 'number' || typeof geo.longitude !== 'number') return null;
+            return {
+              id: item.id,
+              source_ip: item.ip,
+              source_lat: geo.latitude,
+              source_lon: geo.longitude,
+              source_country: geo.country_code || item.countryHint || '??',
+              source_city: geo.city || 'ASN Externo',
+              target_lat: item.targetLat,
+              target_lon: item.targetLon,
+              event_type: item.event_type,
+              severity: item.severity,
+              dest_port: item.dest_port,
+              protocol: 'TCP',
+              payload_summary: item.summary,
+              created_at: item.created_at,
+              live_feed: true,
+            };
+          } catch {
+            return null;
+          }
+        }),
+      );
+      const events = enriched.filter(Boolean);
+      if (events.length > 0) {
+        const payload = { events, source: 'abuse.ch+dshield-live' };
+        setCached('feed:threats', payload, 15 * 60 * 1000);
+        return sendJson(res, 200, payload);
+      }
+    }
+
+    const fallbackPayload = {
+      source: 'honeypot-demo',
+      events: [
+        {
+          id: 'hp-demo-1',
+          source_ip: '185.220.101.4',
+          source_lat: 50.1109,
+          source_lon: 8.6821,
+          source_country: 'DE',
+          source_city: 'Frankfurt',
+          target_lat: -34.6037,
+          target_lon: -58.3816,
+          event_type: 'ssh_bruteforce',
+          severity: 'high',
+          dest_port: 2222,
+          protocol: 'TCP',
+          payload_summary: 'Demo Honeypot Cowrie · Fuerza bruta SSH (root/admin)',
+          created_at: new Date().toISOString(),
+          live_feed: false,
+        },
+      ],
+    };
+    setCached('feed:threats', fallbackPayload, 5 * 60 * 1000);
+    return sendJson(res, 200, fallbackPayload);
+  }
+
+  if (feed === 'cameras') {
+    const hit = getCached('feed:cameras');
+    if (hit) return sendJson(res, 200, hit);
+
+    const dirToHeading = (dir?: string): number => {
+      const d = (dir || '').toLowerCase();
+      if (d.includes('north') && d.includes('east')) return 45;
+      if (d.includes('south') && d.includes('east')) return 135;
+      if (d.includes('south') && d.includes('west')) return 225;
+      if (d.includes('north') && d.includes('west')) return 315;
+      if (d.includes('east')) return 90;
+      if (d.includes('south')) return 180;
+      if (d.includes('west')) return 270;
+      return 0;
+    };
+
+    const [laRes, alertCaRes, wsdotRes, austinRes, tflRes, spainRes, finlandRes, singaporeRes, hkRes] =
+      await Promise.all([
+        fetchWithTimeout('https://cwwp2.dot.ca.gov/data/d7/cctv/cctvStatusD07.json', {}, 8500).catch(() => null),
+        fetchWithTimeout(
+          'https://cameras.alertcalifornia.org/public-camera-data/all_cameras-v3.json',
+          {},
+          9000,
+        ).catch(() => null),
+        fetchWithTimeout('https://data.wsdot.wa.gov/travelcenter/Cameras.json', {}, 8500).catch(() => null),
+        fetchWithTimeout(
+          'https://data.austintexas.gov/resource/b4k4-adkb.json?$limit=6&camera_status=TURNED_ON',
+          {},
+          7000,
+        ).catch(() => null),
+        fetchWithTimeout('https://api.tfl.gov.uk/Place/Type/JamCam', {}, 8500).catch(() => null),
+        fetchWithTimeout(
+          'https://nap.dgt.es/datex2/v3/dgt/DevicePublication/camaras_datex2_v36.xml',
+          {},
+          9500,
+        ).catch(() => null),
+        fetchWithTimeout('https://tie.digitraffic.fi/api/weathercam/v1/stations', {}, 8500).catch(() => null),
+        fetchWithTimeout('https://api.data.gov.sg/v1/transport/traffic-images', {}, 8500).catch(() => null),
+        fetchWithTimeout(
+          'https://static.data.gov.hk/td/traffic-snapshot-images/code/Traffic_Camera_Locations_En.xml',
+          {},
+          8500,
+        ).catch(() => null),
+      ]);
+
+    const cameras: Array<Record<string, unknown>> = [];
+
+    // 1. USA — Caltrans Los Angeles (D7): Video HLS 720p en vivo (verificando que esté online y con CORS)
+    if (laRes && laRes.ok) {
+      try {
+        const j = (await laRes.json()) as {
+          data?: Array<{
+            cctv?: {
+              index?: string;
+              inService?: string;
+              location?: { locationName?: string; latitude?: string; longitude?: string; direction?: string };
+              imageData?: { streamingVideoURL?: string; static?: { currentImageURL?: string } };
+            };
+          }>;
+        };
+        const candidates = (j.data ?? [])
+          .map((x) => x.cctv)
+          .filter(
+            (c): c is NonNullable<typeof c> =>
+              Boolean(c && c.inService === 'true' && c.imageData?.streamingVideoURL?.includes('.m3u8')),
+          )
+          .slice(0, 14);
+        const liveChecked = await Promise.all(
+          candidates.map(async (c) => {
+            try {
+              const probe = await fetchWithTimeout(c.imageData!.streamingVideoURL!, { method: 'HEAD' }, 2500);
+              return probe.ok && Boolean(probe.headers.get('access-control-allow-origin')) ? c : null;
+            } catch {
+              return null;
+            }
+          }),
+        );
+        liveChecked
+          .filter((c): c is NonNullable<typeof c> => Boolean(c))
+          .slice(0, 8)
+          .forEach((c, idx) => {
+            const lat = Number(c.location?.latitude);
+            const lon = Number(c.location?.longitude);
+            if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+            cameras.push({
+              id: `dot-la-${c.index || idx}`,
+              name: `LA CCTV · ${c.location?.locationName || `Autopista #${idx + 1}`}`,
+              city: 'Los Angeles, CA',
+              country: 'USA',
+              category: 'traffic',
+              stream_type: 'hls',
+              stream_url: c.imageData!.streamingVideoURL!,
+              poster_url: c.imageData?.static?.currentImageURL || undefined,
+              source_network: 'Caltrans D7 (HLS 720p Oficial)',
+              lat,
+              lon,
+              altitude_m: 22,
+              heading_deg: dirToHeading(c.location?.direction),
+              fov_deg: 62,
+              range_m: 950,
+              is_public: true,
+              ai_enabled: true,
+              description:
+                'Cámara oficial de autopista en vivo (720p HLS con CORS) de Caltrans Los Angeles. Compatible con IA Edge.',
+            });
+          });
+      } catch {
+        // Ignore
+      }
+    }
+
+    // 2. USA — AlertCalifornia: Cámaras PTZ de vigilancia de montaña e incendios con azimut y FOV reales
+    if (alertCaRes && alertCaRes.ok) {
+      try {
+        const j = (await alertCaRes.json()) as {
+          features?: Array<{
+            geometry?: { coordinates?: [number, number, number?] };
+            properties?: {
+              id?: string;
+              name?: string;
+              stream_ids?: string[];
+              az_current?: number;
+              fov?: number;
+              county?: string;
+            };
+          }>;
+        };
+        (j.features ?? [])
+          .filter((f) => Array.isArray(f.geometry?.coordinates) && f.properties?.stream_ids?.[0])
+          .slice(0, 6)
+          .forEach((f, idx) => {
+            const [lon, lat, alt] = f.geometry!.coordinates!;
+            const rawSid = f.properties!.stream_ids![0];
+            const cleanSid = rawSid.replace(/^axis-/i, '');
+            const url = `https://cameras.alertcalifornia.org/public-camera-data/Axis-${cleanSid}/latest-frame.jpg`;
+            cameras.push({
+              id: `alertca-${f.properties?.id || idx}`,
+              name: `AlertCA PTZ · ${f.properties?.name || `Lookout #${idx + 1}`}`,
+              city: `${f.properties?.county || 'California'}, CA`,
+              country: 'USA',
+              category: 'nature',
+              stream_type: 'snapshot',
+              stream_url: url,
+              source_network: 'AlertCalifornia (UC San Diego / CalFire)',
+              lat: Number(lat),
+              lon: Number(lon),
+              altitude_m: Number(alt ?? 400),
+              heading_deg: Math.round(Number(f.properties?.az_current ?? 150)) % 360,
+              fov_deg: Math.round(Number(f.properties?.fov ?? 60)),
+              range_m: 3500,
+              is_public: true,
+              ai_enabled: false,
+              description: 'Cámara PTZ oficial de monitoreo de incendios y montañas con azimut y FOV en vivo.',
+            });
+          });
+      } catch {
+        // Ignore
+      }
+    }
+
+    // 3. USA — Washington State WSDOT (Seattle / I-5 / Puentes)
+    if (wsdotRes && wsdotRes.ok) {
+      try {
+        const j = (await wsdotRes.json()) as {
+          features?: Array<{
+            attributes?: { CameraID?: number; CameraTitle?: string; ImageURL?: string; Latitude?: number; Longitude?: number };
+            geometry?: { x?: number; y?: number };
+          }>;
+        };
+        (j.features ?? [])
+          .filter((f) => f.attributes?.ImageURL && Number.isFinite(f.geometry?.y) && Number.isFinite(f.geometry?.x))
+          .slice(0, 6)
+          .forEach((f, idx) => {
+            const lat = Number(f.attributes?.Latitude ?? f.geometry?.y);
+            const lon = Number(f.attributes?.Longitude ?? f.geometry?.x);
+            if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90) return;
+            cameras.push({
+              id: `wsdot-${f.attributes?.CameraID || idx}`,
+              name: `Seattle WSDOT · ${f.attributes?.CameraTitle || `Cam #${idx + 1}`}`,
+              city: 'Washington, WA',
+              country: 'USA',
+              category: 'traffic',
+              stream_type: 'snapshot',
+              stream_url: f.attributes!.ImageURL!,
+              source_network: 'WSDOT Traffic CCTV',
+              lat,
+              lon,
+              altitude_m: 20,
+              heading_deg: (idx * 60) % 360,
+              fov_deg: 62,
+              range_m: 850,
+              is_public: true,
+              ai_enabled: false,
+              description: 'Cámara vial oficial del Departamento de Transporte de Washington (WSDOT).',
+            });
+          });
+      } catch {
+        // Ignore
+      }
+    }
+
+    // 4. USA — Austin TX DOT
+    if (austinRes && austinRes.ok) {
+      try {
+        const list = (await austinRes.json()) as Array<{
+          camera_id?: string;
+          location_name?: string;
+          screenshot_address?: string;
+          location?: { coordinates?: [number, number] };
+        }>;
+        (Array.isArray(list) ? list : [])
+          .filter((c) => c.screenshot_address && Array.isArray(c.location?.coordinates))
+          .slice(0, 4)
+          .forEach((c, idx) => {
+            const [lon, lat] = c.location!.coordinates!;
+            cameras.push({
+              id: `dot-atx-${c.camera_id || idx}`,
+              name: `Austin CCTV · ${c.location_name || `Intersección #${idx + 1}`}`,
+              city: 'Austin, TX',
+              country: 'USA',
+              category: 'traffic',
+              stream_type: 'snapshot',
+              stream_url: c.screenshot_address!,
+              source_network: 'Austin Mobility DOT',
+              lat: Number(lat),
+              lon: Number(lon),
+              altitude_m: 16,
+              heading_deg: (idx * 90) % 360,
+              fov_deg: 62,
+              range_m: 700,
+              is_public: true,
+              ai_enabled: false,
+              description: 'Cámara CCTV oficial de tránsito urbano de Austin DOT (actualización cada 3s).',
+            });
+          });
+      } catch {
+        // Ignore
+      }
+    }
+
+    // 5. UK — London TfL JamCams: Video MP4 oficial de calles de Londres
+    if (tflRes && tflRes.ok) {
+      try {
+        const list = (await tflRes.json()) as Array<{
+          id?: string;
+          commonName?: string;
+          lat?: number;
+          lon?: number;
+          additionalProperties?: Array<{ key?: string; value?: string }>;
+        }>;
+        (Array.isArray(list) ? list : [])
+          .filter((p) => {
+            const avail = p.additionalProperties?.find((a) => a.key === 'available')?.value;
+            const vid = p.additionalProperties?.find((a) => a.key === 'videoUrl')?.value;
+            return avail !== 'false' && Boolean(vid) && typeof p.lat === 'number' && typeof p.lon === 'number';
+          })
+          .slice(0, 6)
+          .forEach((p, idx) => {
+            const videoUrl = p.additionalProperties?.find((a) => a.key === 'videoUrl')?.value || '';
+            const imageUrl = p.additionalProperties?.find((a) => a.key === 'imageUrl')?.value || '';
+            cameras.push({
+              id: `dot-tfl-${p.id || idx}`,
+              name: `London JamCam · ${p.commonName || `Cam #${idx + 1}`}`,
+              city: 'Londres',
+              country: 'UK',
+              category: 'traffic',
+              stream_type: 'mp4',
+              stream_url: videoUrl,
+              poster_url: imageUrl || undefined,
+              source_network: 'Transport for London (JamCam MP4)',
+              lat: p.lat!,
+              lon: p.lon!,
+              altitude_m: 18,
+              heading_deg: (idx * 65) % 360,
+              fov_deg: 60,
+              range_m: 750,
+              is_public: true,
+              ai_enabled: false,
+              description: 'Cámara CCTV vial oficial de Transport for London (video MP4 en vivo).',
+            });
+          });
+      } catch {
+        // Ignore
+      }
+    }
+
+    // 6. ESPAÑA — DGT Tráfico Nacional (Madrid, Barcelona, Valencia, Burgos, etc.)
+    if (spainRes && spainRes.ok) {
+      try {
+        const xml = await spainRes.text();
+        const blocks = xml.split('<ns2:device ').slice(1);
+        let added = 0;
+        for (const block of blocks) {
+          if (added >= 8) break;
+          const urlMatch = block.match(/<fse:deviceUrl>(https:\/\/etraffic\.dgt\.es\/camarasEtraffic\/\d+\.jpg)<\/fse:deviceUrl>/);
+          const latMatch = block.match(/<loc:latitude>([\d.-]+)<\/loc:latitude>/);
+          const lonMatch = block.match(/<loc:longitude>([\d.-]+)<\/loc:longitude>/);
+          if (!urlMatch || !latMatch || !lonMatch) continue;
+          const lat = Number(latMatch[1]);
+          const lon = Number(lonMatch[1]);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          const roadMatch = block.match(/<loc:roadName>(.*?)<\/loc:roadName>/);
+          const provMatch = block.match(/<lse:province>(.*?)<\/lse:province>/);
+          const kmMatch = block.match(/<lse:kilometerPoint>(.*?)<\/lse:kilometerPoint>/);
+          const prov = provMatch?.[1] || 'España';
+          const road = roadMatch?.[1] ? `${roadMatch[1]} km ${kmMatch?.[1] || ''}`.trim() : `DGT #${added + 1}`;
+          cameras.push({
+            id: `dgt-es-${added}-${lat.toFixed(2)}`,
+            name: `España DGT · ${road} (${prov})`,
+            city: prov,
+            country: 'España',
+            category: 'traffic',
+            stream_type: 'snapshot',
+            stream_url: urlMatch[1],
+            source_network: 'DGT Tráfico España (CCTV Oficial)',
+            lat,
+            lon,
+            altitude_m: 20,
+            heading_deg: (added * 55) % 360,
+            fov_deg: 62,
+            range_m: 900,
+            is_public: true,
+            ai_enabled: false,
+            description: `Cámara oficial de la Dirección General de Tráfico de España (${prov}).`,
+          });
+          added++;
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
+    // 7. FINLANDIA — Digitraffic Road Weather Cams (Europa Nórdica)
+    if (finlandRes && finlandRes.ok) {
+      try {
+        const j = (await finlandRes.json()) as {
+          features?: Array<{
+            id?: string;
+            geometry?: { coordinates?: [number, number] };
+            properties?: { id?: string; name?: string };
+          }>;
+        };
+        (j.features ?? [])
+          .filter((f) => (f.id || f.properties?.id) && Array.isArray(f.geometry?.coordinates))
+          .slice(0, 6)
+          .forEach((f, idx) => {
+            const stId = f.id || f.properties!.id!;
+            const [lon, lat] = f.geometry!.coordinates!;
+            cameras.push({
+              id: `fi-road-${stId}`,
+              name: `Finlandia CCTV · ${f.properties?.name || stId}`,
+              city: 'Finlandia',
+              country: 'Finlandia',
+              category: 'traffic',
+              stream_type: 'snapshot',
+              stream_url: `https://weathercam.digitraffic.fi/${stId}01.jpg`,
+              source_network: 'Fintraffic Digitraffic CCTV',
+              lat: Number(lat),
+              lon: Number(lon),
+              altitude_m: 18,
+              heading_deg: (idx * 70) % 360,
+              fov_deg: 65,
+              range_m: 1100,
+              is_public: true,
+              ai_enabled: false,
+              description: 'Cámara vial oficial en tiempo real de Fintraffic (Finlandia).',
+            });
+          });
+      } catch {
+        // Ignore
+      }
+    }
+
+    // 8. SINGAPUR — LTA Expressway CCTV (Full HD 1920x1080 en vivo)
+    if (singaporeRes && singaporeRes.ok) {
+      try {
+        const j = (await singaporeRes.json()) as {
+          items?: Array<{
+            cameras?: Array<{
+              camera_id?: string;
+              image?: string;
+              location?: { latitude?: number; longitude?: number };
+            }>;
+          }>;
+        };
+        (j.items?.[0]?.cameras ?? [])
+          .filter((c) => c.image && typeof c.location?.latitude === 'number' && typeof c.location?.longitude === 'number')
+          .slice(0, 6)
+          .forEach((c, idx) => {
+            cameras.push({
+              id: `sg-lta-${c.camera_id || idx}`,
+              name: `Singapur LTA · Expressway #${c.camera_id || idx + 1}`,
+              city: 'Singapur',
+              country: 'Singapur',
+              category: 'traffic',
+              stream_type: 'snapshot',
+              stream_url: c.image!,
+              source_network: 'Singapore LTA (1080p Oficial)',
+              lat: c.location!.latitude!,
+              lon: c.location!.longitude!,
+              altitude_m: 22,
+              heading_deg: (idx * 60) % 360,
+              fov_deg: 64,
+              range_m: 850,
+              is_public: true,
+              ai_enabled: false,
+              description: 'Cámara Full HD (1920x1080) oficial de autopistas de Singapur (Land Transport Authority).',
+            });
+          });
+      } catch {
+        // Ignore
+      }
+    }
+
+    // 9. HONG KONG — Transport Department Street & Harbour CCTV
+    if (hkRes && hkRes.ok) {
+      try {
+        const xml = await hkRes.text();
+        const blocks = xml.split('<image>').slice(1);
+        let added = 0;
+        for (const block of blocks) {
+          if (added >= 8) break;
+          const keyM = block.match(/<key>(.*?)<\/key>/);
+          const descM = block.match(/<description>(.*?)<\/description>/);
+          const regM = block.match(/<region>(.*?)<\/region>/);
+          const latM = block.match(/<latitude>([\d.-]+)<\/latitude>/);
+          const lonM = block.match(/<longitude>([\d.-]+)<\/longitude>/);
+          const urlM = block.match(/<url>(https?:\/\/.*?)<\/url>/);
+          if (!urlM || !latM || !lonM) continue;
+          const lat = Number(latM[1]);
+          const lon = Number(lonM[1]);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          cameras.push({
+            id: `hk-td-${keyM?.[1] || added}`,
+            name: `Hong Kong · ${descM?.[1]?.replace(/\s*\[.*?\]\s*$/, '') || `Cam ${keyM?.[1]}`}`,
+            city: regM?.[1] || 'Hong Kong',
+            country: 'Hong Kong',
+            category: 'traffic',
+            stream_type: 'snapshot',
+            stream_url: urlM[1],
+            source_network: 'Hong Kong Transport Dept CCTV',
+            lat,
+            lon,
+            altitude_m: 20,
+            heading_deg: (added * 45) % 360,
+            fov_deg: 62,
+            range_m: 750,
+            is_public: true,
+            ai_enabled: false,
+            description: `Cámara vial oficial en vivo de Hong Kong (${regM?.[1] || 'HK'}).`,
+          });
+          added++;
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
+    const payload = { cameras, source: 'global-gov-cctv-live' };
+    setCached('feed:cameras', payload, 5 * 60 * 1000);
+    return sendJson(res, 200, payload);
+  }
+
+  if (feed === 'military') {
+    const hit = getCached('feed:military');
+    if (hit) return sendJson(res, 200, hit);
+    try {
+      const r = await fetchWithTimeout('https://api.adsb.lol/v2/mil', {}, 8000);
+      if (r.ok) {
+        const data = (await r.json()) as { ac?: Array<Record<string, unknown>> };
+        const flights = (data.ac ?? [])
+          .filter((a) => typeof a.lat === 'number' && typeof a.lon === 'number')
+          .slice(0, 140)
+          .map((a) => ({
+            hex: String(a.hex ?? ''),
+            callsign: String(a.flight ?? a.r ?? a.hex ?? 'MIL').trim(),
+            lat: Number(a.lat),
+            lon: Number(a.lon),
+            alt_ft:
+              typeof a.alt_baro === 'number' ? a.alt_baro : typeof a.alt_geom === 'number' ? a.alt_geom : 22000,
+            speed_kt: typeof a.gs === 'number' ? Math.round(a.gs) : 0,
+            heading: typeof a.track === 'number' ? a.track : 0,
+            aircraft_type: String(a.t ?? 'MIL'),
+            registration: String(a.r ?? ''),
+            squawk: a.squawk ? String(a.squawk) : undefined,
+            source: 'adsb.lol/mil',
+            isMilitary: true,
+          }));
+        const payload = { flights, source: 'adsb.lol-mil' };
+        setCached('feed:military', payload, 25 * 1000);
+        return sendJson(res, 200, payload);
+      }
+    } catch {
+      // Ignore
+    }
+    return sendJson(res, 200, { flights: [], source: 'unavailable' });
+  }
+
+  if (feed === 'radar') {
+    const hit = getCached('feed:radar:v2');
+    if (hit) return sendJson(res, 200, hit);
+    let rainViewerUrl: string | null = null;
+    let radarTime = Math.floor(Date.now() / 1000);
+    try {
+      const r = await fetchWithTimeout('https://api.rainviewer.com/public/weather-maps.json', {}, 6000);
+      if (r.ok) {
+        const j = (await r.json()) as {
+          host?: string;
+          radar?: { past?: Array<{ path?: string; time?: number }> };
+        };
+        const latest = j.radar?.past?.slice(-1)?.[0];
+        if (j.host && latest?.path) {
+          rainViewerUrl = `${j.host}${latest.path}/256/{z}/{x}/{y}/2/1_1.png`;
+          radarTime = latest.time ?? radarTime;
+        }
+      }
+    } catch {
+      // Ignore
+    }
+    // NASA GIBS IMERG cubre 100% del planeta (incluyendo toda Argentina y Sudamérica) sin API key
+    const payload = {
+      tileUrl: rainViewerUrl,
+      globalPrecipUrl:
+        'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/IMERG_Precipitation_Rate/default/default/GoogleMapsCompatible_Level6/{z}/{y}/{x}.png',
+      time: radarTime,
+    };
+    setCached('feed:radar:v2', payload, 5 * 60 * 1000);
+    return sendJson(res, 200, payload);
+  }
+
+  if (feed === 'weather') {
+    const wmoToSpanish = (code: number): { label: string; emoji: string } => {
+      if (code === 0) return { label: 'Despejado', emoji: '☀️' };
+      if (code === 1) return { label: 'Mayormente despejado', emoji: '🌤️' };
+      if (code === 2) return { label: 'Parcialmente nublado', emoji: '⛅' };
+      if (code === 3) return { label: 'Nublado', emoji: '☁️' };
+      if (code === 45 || code === 48) return { label: 'Niebla / Neblina', emoji: '🌫️' };
+      if (code >= 51 && code <= 57) return { label: 'Llovizna', emoji: '🌦️' };
+      if (code >= 61 && code <= 67) return { label: 'Lluvia', emoji: '🌧️' };
+      if (code >= 71 && code <= 77) return { label: 'Nieve', emoji: '❄️' };
+      if (code >= 80 && code <= 82) return { label: 'Chaparrones', emoji: '🌧️' };
+      if (code >= 85 && code <= 86) return { label: 'Chubascos de nieve', emoji: '❄️' };
+      if (code >= 95) return { label: 'Tormenta eléctrica', emoji: '⛈️' };
+      return { label: 'Variable', emoji: '⛅' };
+    };
+    const degToDir = (deg: number): string => {
+      const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SO', 'O', 'NO'];
+      return dirs[Math.round((((deg % 360) + 360) % 360) / 45) % 8];
+    };
+
+    // Modo punto exacto (?lat=...&lon=...) para clima en vivo de cualquier lugar donde mires
+    const qLat = url.searchParams.get('lat');
+    const qLon = url.searchParams.get('lon');
+    if (qLat && qLon) {
+      const lat = Number(qLat);
+      const lon = Number(qLon);
+      const pKey = `feed:weather:pt:${lat.toFixed(1)}:${lon.toFixed(1)}`;
+      const pHit = getCached(pKey);
+      if (pHit) return sendJson(res, 200, pHit);
+      try {
+        const [r, aqRes] = await Promise.all([
+          fetchWithTimeout(
+            `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,surface_pressure&timezone=auto`,
+            {},
+            6500,
+          ),
+          fetchWithTimeout(
+            `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}&current=european_aqi,pm2_5,uv_index`,
+            {},
+            4500,
+          ).catch(() => null),
+        ]);
+        if (r.ok) {
+          const j = (await r.json()) as { current?: Record<string, number | string> };
+          const aqJson = aqRes && aqRes.ok ? ((await aqRes.json()) as { current?: Record<string, number> }) : null;
+          const aqi = typeof aqJson?.current?.european_aqi === 'number' ? Math.round(aqJson.current.european_aqi) : null;
+          const pm25 = typeof aqJson?.current?.pm2_5 === 'number' ? Number(aqJson.current.pm2_5.toFixed(1)) : null;
+          const uvIndex = typeof aqJson?.current?.uv_index === 'number' ? Number(aqJson.current.uv_index.toFixed(1)) : null;
+          const aqiLabelEs =
+            aqi === null
+              ? null
+              : aqi <= 20
+                ? 'Excelente'
+                : aqi <= 40
+                  ? 'Buena'
+                  : aqi <= 60
+                    ? 'Moderada'
+                    : aqi <= 80
+                      ? 'Mala'
+                      : 'Muy mala';
+          const c = j.current ?? {};
+          const code = Number(c.weather_code ?? 0);
+          const { label, emoji } = wmoToSpanish(code);
+          const station = {
+            id: `wx-pt-${lat.toFixed(2)}-${lon.toFixed(2)}`,
+            city: `${lat.toFixed(2)}°, ${lon.toFixed(2)}°`,
+            country: 'Punto en mapa',
+            lat,
+            lon,
+            tempC: Number(c.temperature_2m ?? 0),
+            feelsLikeC: Number(c.apparent_temperature ?? c.temperature_2m ?? 0),
+            humidity: Math.round(Number(c.relative_humidity_2m ?? 0)),
+            cloudCover: Math.round(Number(c.cloud_cover ?? 0)),
+            precipitationMm: Number(c.precipitation ?? 0),
+            windKmh: Math.round(Number(c.wind_speed_10m ?? 0)),
+            windDir: degToDir(Number(c.wind_direction_10m ?? 0)),
+            pressureHpa: Math.round(Number(c.surface_pressure ?? 1013)),
+            weatherCode: code,
+            conditionEs: label,
+            emoji,
+            updatedAt: String(c.time ?? new Date().toISOString()),
+            aqi,
+            pm25,
+            uvIndex,
+            aqiLabelEs,
+          };
+          setCached(pKey, { station }, 5 * 60 * 1000);
+          return sendJson(res, 200, { station });
+        }
+      } catch {
+        // Ignore
+      }
+      return sendJson(res, 200, { station: null });
+    }
+
+    // Modo red mundial: 28 ciudades en Argentina, Latinoamérica, América, Europa, África, Asia y Oceanía en 1 llamada batch
+    const hit = getCached('feed:weather:world');
+    if (hit) return sendJson(res, 200, hit);
+
+    const WORLD_CITIES = [
+      { city: 'Buenos Aires', country: 'Argentina', lat: -34.6037, lon: -58.3816 },
+      { city: 'Córdoba', country: 'Argentina', lat: -31.4201, lon: -64.1888 },
+      { city: 'Rosario', country: 'Argentina', lat: -32.9468, lon: -60.6393 },
+      { city: 'Mendoza', country: 'Argentina', lat: -32.8895, lon: -68.8458 },
+      { city: 'Mar del Plata', country: 'Argentina', lat: -38.0055, lon: -57.5426 },
+      { city: 'Bariloche', country: 'Argentina', lat: -41.1335, lon: -71.3103 },
+      { city: 'Ushuaia', country: 'Argentina', lat: -54.8019, lon: -68.303 },
+      { city: 'Montevideo', country: 'Uruguay', lat: -34.9011, lon: -56.1645 },
+      { city: 'Santiago', country: 'Chile', lat: -33.4489, lon: -70.6693 },
+      { city: 'São Paulo', country: 'Brasil', lat: -23.5505, lon: -46.6333 },
+      { city: 'Río de Janeiro', country: 'Brasil', lat: -22.9068, lon: -43.1729 },
+      { city: 'Lima', country: 'Perú', lat: -12.0464, lon: -77.0428 },
+      { city: 'Bogotá', country: 'Colombia', lat: 4.711, lon: -74.0721 },
+      { city: 'Caracas', country: 'Venezuela', lat: 10.4806, lon: -66.9036 },
+      { city: 'Ciudad de México', country: 'México', lat: 19.4326, lon: -99.1332 },
+      { city: 'Nueva York', country: 'EE. UU.', lat: 40.7128, lon: -74.006 },
+      { city: 'Miami', country: 'EE. UU.', lat: 25.7617, lon: -80.1918 },
+      { city: 'Los Ángeles', country: 'EE. UU.', lat: 34.0522, lon: -118.2437 },
+      { city: 'Madrid', country: 'España', lat: 40.4168, lon: -3.7038 },
+      { city: 'Londres', country: 'Reino Unido', lat: 51.5074, lon: -0.1278 },
+      { city: 'París', country: 'Francia', lat: 48.8566, lon: 2.3522 },
+      { city: 'Berlín', country: 'Alemania', lat: 52.52, lon: 13.405 },
+      { city: 'Roma', country: 'Italia', lat: 41.9028, lon: 12.4964 },
+      { city: 'Moscú', country: 'Rusia', lat: 55.7558, lon: 37.6173 },
+      { city: 'El Cairo', country: 'Egipto', lat: 30.0444, lon: 31.2357 },
+      { city: 'Dubái', country: 'Emiratos Árabes', lat: 25.2048, lon: 55.2708 },
+      { city: 'Tokio', country: 'Japón', lat: 35.6762, lon: 139.6503 },
+      { city: 'Singapur', country: 'Singapur', lat: 1.3521, lon: 103.8198 },
+      { city: 'Sídney', country: 'Australia', lat: -33.8688, lon: 151.2093 },
+    ];
+
+    try {
+      const lats = WORLD_CITIES.map((c) => c.lat).join(',');
+      const lons = WORLD_CITIES.map((c) => c.lon).join(',');
+      const r = await fetchWithTimeout(
+        `https://api.open-meteo.com/v1/forecast?latitude=${lats}&longitude=${lons}&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,surface_pressure&timezone=auto`,
+        {},
+        8000,
+      );
+      if (r.ok) {
+        const arr = (await r.json()) as Array<{ current?: Record<string, number | string> }>;
+        const stations = WORLD_CITIES.map((meta, idx) => {
+          const c = (Array.isArray(arr) ? arr[idx]?.current : undefined) ?? {};
+          const code = Number(c.weather_code ?? 0);
+          const { label, emoji } = wmoToSpanish(code);
+          return {
+            id: `wx-${idx}-${meta.city.toLowerCase().replace(/\s+/g, '-')}`,
+            city: meta.city,
+            country: meta.country,
+            lat: meta.lat,
+            lon: meta.lon,
+            tempC: Number(c.temperature_2m ?? 0),
+            feelsLikeC: Number(c.apparent_temperature ?? c.temperature_2m ?? 0),
+            humidity: Math.round(Number(c.relative_humidity_2m ?? 0)),
+            cloudCover: Math.round(Number(c.cloud_cover ?? 0)),
+            precipitationMm: Number(c.precipitation ?? 0),
+            windKmh: Math.round(Number(c.wind_speed_10m ?? 0)),
+            windDir: degToDir(Number(c.wind_direction_10m ?? 0)),
+            pressureHpa: Math.round(Number(c.surface_pressure ?? 1013)),
+            weatherCode: code,
+            conditionEs: label,
+            emoji,
+            updatedAt: String(c.time ?? new Date().toISOString()),
+          };
+        });
+        const payload = { stations, source: 'open-meteo-world-live' };
+        setCached('feed:weather:world', payload, 10 * 60 * 1000);
+        return sendJson(res, 200, payload);
+      }
+    } catch {
+      // Ignore
+    }
+    return sendJson(res, 200, { stations: [], source: 'unavailable' });
+  }
+
+  if (feed === 'outages') {
+    const hit = getCached('feed:outages');
+    if (hit) return sendJson(res, 200, hit);
+    try {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const fromSec = nowSec - 86400;
+      const r = await fetchWithTimeout(
+        `https://api.ioda.inetintel.cc.gatech.edu/v2/outages/alerts?from=${fromSec}&until=${nowSec}&limit=40`,
+        {},
+        8000,
+      );
+      if (r.ok) {
+        const j = (await r.json()) as {
+          data?: Array<{
+            entity?: { code?: string; name?: string; type?: string; attrs?: { country_code?: string } };
+            level?: string;
+            datasource?: string;
+            time?: number;
+          }>;
+        };
+        const seenPlace = new Set<string>();
+        const outages = (j.data ?? [])
+          .map((item, idx) => {
+            const rawName = item.entity?.name || item.entity?.code || 'Red Regional';
+            const name = translateCountryFragment(rawName);
+            const cc = item.entity?.attrs?.country_code || item.entity?.code || '';
+            const coords = resolveCountryCoords(cc) || resolveCountryCoords(rawName);
+            if (!coords) return null;
+            const dedupeKey = `${name}-${item.datasource}`;
+            if (seenPlace.has(dedupeKey)) return null;
+            seenPlace.add(dedupeKey);
+            const jitter = ((idx % 5) - 2) * 0.45;
+            const nivelEs = item.level === 'critical' ? 'crítica' : 'advertencia';
+            return {
+              id: `ioda-${idx}-${item.time || idx}`,
+              entityName: name,
+              entityType: item.entity?.type || 'región',
+              countryCode: cc.length === 2 ? cc.toUpperCase() : 'GLB',
+              level: item.level === 'critical' ? 'critical' : 'warning',
+              datasource: item.datasource || 'bgp',
+              lat: coords[0] + jitter,
+              lon: coords[1] - jitter,
+              time: (item.time ?? nowSec) * 1000,
+              summary: `Anomalía de red IODA (${String(item.datasource || 'bgp').toUpperCase()}) en ${name} — severidad ${nivelEs}`,
+            };
+          })
+          .filter(Boolean)
+          .slice(0, 24);
+        const payload = { outages, source: 'ioda-gatech-live' };
+        setCached('feed:outages', payload, 5 * 60 * 1000);
+        return sendJson(res, 200, payload);
+      }
+    } catch {
+      // Ignore
+    }
+    return sendJson(res, 200, { outages: [], source: 'unavailable' });
+  }
+
+  if (feed === 'gdelt') {
+    const hit = getCached('feed:gdelt:es:v2');
+    if (hit) return sendJson(res, 200, hit);
+
+    // 1. Fuentes nativas de CIBERSEGURIDAD en español (INCIBE-CERT oficial, Segu-Info AR, Hispasec, ESET LatAm)
+    const cyberSources = [
+      {
+        name: 'INCIBE-CERT (Avisos)',
+        domain: 'incibe.es',
+        url: 'https://www.incibe.es/incibe-cert/alerta-temprana/avisos/feed',
+        defaultPlace: { name: 'España · INCIBE-CERT', lat: 42.59, lon: -5.57 },
+      },
+      {
+        name: 'Segu-Info (AR)',
+        domain: 'blog.segu-info.com.ar',
+        url: 'https://blog.segu-info.com.ar/feeds/posts/default?alt=rss',
+        defaultPlace: { name: 'Argentina · Ciberseguridad', lat: -34.6, lon: -58.38 },
+      },
+      {
+        name: 'Hispasec Una-al-Día',
+        domain: 'unaaldia.hispasec.com',
+        url: 'https://unaaldia.hispasec.com/feed',
+        defaultPlace: { name: 'España · Hispasec', lat: 40.41, lon: -3.7 },
+      },
+      {
+        name: 'WeLiveSecurity (ESET)',
+        domain: 'welivesecurity.com/es',
+        url: 'https://www.welivesecurity.com/es/rss/feed/',
+        defaultPlace: { name: 'Latinoamérica · ESET', lat: -34.65, lon: -58.45 },
+      },
+    ];
+
+    // 2. Fuentes internacionales en español filtradas por relevancia para Ojo de Dios
+    const worldSources = [
+      { name: 'BBC Mundo', domain: 'bbc.com/mundo', url: 'https://feeds.bbci.co.uk/mundo/rss.xml' },
+      {
+        name: 'El País Internacional',
+        domain: 'elpais.com',
+        url: 'https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/internacional/portada',
+      },
+      { name: 'France 24 Español', domain: 'france24.com/es', url: 'https://www.france24.com/es/rss' },
+    ];
+
+    const RELEVANT_OPS_REGEX =
+      /(ciber|hacker|hackeo|ransomware|malware|vulnerabilidad|cve|brecha|filtraci|phishing|seguridad|inteligencia|espionaje|guerra|ataque|misil|dron|militar|ejercito|defensa|otan|avion|vuelo|aeropuerto|aereo|terremoto|sismo|temblor|volcan|tsunami|huracan|ciclon|tormenta|incendio|inundacion|apagon|energia|nuclear|satelite|espacio|barco|buque|mar rojo|crisis|emergencia|frontera|protesta|gobierno|sancion)/i;
+
+    const [cyberResponses, worldResponses] = await Promise.all([
+      Promise.all(
+        cyberSources.map(async (src) => {
+          try {
+            const r = await fetchWithTimeout(src.url, { headers: { 'User-Agent': 'Mozilla/5.0 GeoEye-F3nix/1.0' } }, 6000);
+            return { src, xml: r.ok ? await r.text() : '' };
+          } catch {
+            return { src, xml: '' };
+          }
+        }),
+      ),
+      Promise.all(
+        worldSources.map(async (src) => {
+          try {
+            const r = await fetchWithTimeout(src.url, {}, 6000);
+            return { src, xml: r.ok ? await r.text() : '' };
+          } catch {
+            return { src, xml: '' };
+          }
+        }),
+      ),
+    ]);
+
+    const events: Array<Record<string, unknown>> = [];
+    const seenTitles = new Set<string>();
+
+    // Procesar noticias de CIBERSEGURIDAD en español primero (prioridad alta!)
+    cyberResponses.forEach(({ src, xml }, srcIdx) => {
+      if (!xml) return;
+      const items = xml.split('<item>').slice(1, 7);
+      items.forEach((raw, idx) => {
+        const titleM = raw.match(/<title><!\[CDATA\[([\s\S]*?)\]\]><\/title>|<title>([\s\S]*?)<\/title>/);
+        const descM = raw.match(/<description><!\[CDATA\[([\s\S]*?)\]\]><\/description>|<description>([\s\S]*?)<\/description>/);
+        const linkM = raw.match(/<link>([\s\S]*?)<\/link>/);
+        const title = decodeXmlEntities(titleM?.[1] || titleM?.[2] || '');
+        const desc = decodeXmlEntities(descM?.[1] || descM?.[2] || '');
+        const link = decodeXmlEntities(linkM?.[1] || `https://${src.domain}`);
+        if (!title || seenTitles.has(title)) return;
+        seenTitles.add(title);
+
+        const detectedPlace = resolvePlaceFromText(`${title} ${desc}`);
+        const basePlace = detectedPlace || src.defaultPlace;
+        const jitterLat = (((idx + srcIdx * 2) % 5) - 2) * 0.42;
+        const jitterLon = (((idx + srcIdx * 3) % 5) - 2) * 0.52;
+        events.push({
+          id: `cyber-es-${srcIdx}-${idx}`,
+          title,
+          locationName: basePlace.name,
+          lat: basePlace.lat + jitterLat,
+          lon: basePlace.lon + jitterLon,
+          url: link,
+          domain: src.name,
+          count: 1,
+          category: 'Ciberseguridad',
+        });
+      });
+    });
+
+    // Procesar noticias geopolíticas / emergencias / aviación / sismos en español (filtrando farándula/deportes)
+    worldResponses.forEach(({ src, xml }, srcIdx) => {
+      if (!xml) return;
+      const items = xml.split('<item>').slice(1);
+      items.forEach((raw, idx) => {
+        const titleM = raw.match(/<title><!\[CDATA\[([\s\S]*?)\]\]><\/title>|<title>([\s\S]*?)<\/title>/);
+        const descM = raw.match(/<description><!\[CDATA\[([\s\S]*?)\]\]><\/description>|<description>([\s\S]*?)<\/description>/);
+        const linkM = raw.match(/<link>([\s\S]*?)<\/link>/);
+        const title = decodeXmlEntities(titleM?.[1] || titleM?.[2] || '');
+        const desc = decodeXmlEntities(descM?.[1] || descM?.[2] || '');
+        const link = decodeXmlEntities(linkM?.[1] || `https://${src.domain}`);
+        if (!title || seenTitles.has(title)) return;
+
+        const normCheck = `${title} ${desc}`.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        if (!RELEVANT_OPS_REGEX.test(normCheck)) return;
+
+        const place = resolvePlaceFromText(`${title} ${desc}`);
+        if (!place) return;
+        seenTitles.add(title);
+        const jitterLat = (((idx + srcIdx * 3) % 5) - 2) * 0.35;
+        const jitterLon = (((idx + srcIdx) % 3) - 1) * 0.45;
+        events.push({
+          id: `news-es-${srcIdx}-${idx}`,
+          title,
+          locationName: place.name,
+          lat: place.lat + jitterLat,
+          lon: place.lon + jitterLon,
+          url: link,
+          domain: src.name,
+          count: 1,
+          category: 'Geopolítica & Alertas',
+        });
+      });
+    });
+
+    const payload = { events: events.slice(0, 36), source: 'ciber+mundo-es-live' };
+    setCached('feed:gdelt:es:v2', payload, 10 * 60 * 1000);
+    return sendJson(res, 200, payload);
+  }
+
+  if (feed === 'ships') {
+    const hit = getCached('feed:ships');
+    if (hit) return sendJson(res, 200, hit);
+
+    const shipTypeLabel = (code?: number): string => {
+      if (!code) return 'Buque AIS';
+      if (code >= 80 && code < 90) return 'Petrolero';
+      if (code >= 70 && code < 80) return 'Carguero';
+      if (code >= 60 && code < 70) return 'Pasajeros / Ferry';
+      if (code >= 50 && code < 60) return 'Remolcador / Especial';
+      if (code >= 30 && code < 40) return 'Pesquero / Patrulla';
+      return 'Embarcación AIS';
+    };
+
+    try {
+      const [locRes, vesRes] = await Promise.all([
+        fetchWithTimeout('https://meri.digitraffic.fi/api/ais/v1/locations', {}, 8000),
+        fetchWithTimeout('https://meri.digitraffic.fi/api/ais/v1/vessels', {}, 8000).catch(() => null),
+      ]);
+      if (locRes.ok) {
+        const locJson = (await locRes.json()) as {
+          features?: Array<{
+            mmsi?: number;
+            geometry?: { coordinates?: [number, number] };
+            properties?: { mmsi?: number; sog?: number; cog?: number; heading?: number };
+          }>;
+        };
+        const vesselMap = new Map<number, { name?: string; shipType?: number; destination?: string }>();
+        if (vesRes && vesRes.ok) {
+          const vesList = (await vesRes.json()) as Array<{
+            mmsi?: number;
+            name?: string;
+            shipType?: number;
+            destination?: string;
+          }>;
+          if (Array.isArray(vesList)) {
+            vesList.forEach((v) => {
+              if (v.mmsi) vesselMap.set(v.mmsi, v);
+            });
+          }
+        }
+
+        const ships = (locJson.features ?? [])
+          .filter(
+            (f) =>
+              Array.isArray(f.geometry?.coordinates) &&
+              typeof f.properties?.sog === 'number' &&
+              f.properties.sog >= 0.8,
+          )
+          .slice(0, 110)
+          .map((f) => {
+            const mmsi = Number(f.mmsi ?? f.properties?.mmsi ?? 0);
+            const meta = vesselMap.get(mmsi);
+            const [lon, lat] = f.geometry!.coordinates!;
+            return {
+              mmsi: String(mmsi),
+              name: meta?.name?.trim() || `VESSEL ${mmsi}`,
+              shipType: shipTypeLabel(meta?.shipType),
+              lat: Number(lat),
+              lon: Number(lon),
+              speedKt: Number((f.properties?.sog ?? 0).toFixed(1)),
+              heading:
+                typeof f.properties?.heading === 'number' && f.properties.heading <= 360
+                  ? f.properties.heading
+                  : Number(f.properties?.cog ?? 0),
+              destination: meta?.destination?.trim() || undefined,
+              source: 'Digitraffic Marine AIS',
+            };
+          });
+        const payload = { ships, source: 'digitraffic-ais-live' };
+        setCached('feed:ships', payload, 35 * 1000);
+        return sendJson(res, 200, payload);
+      }
+    } catch {
+      // Ignore
+    }
+    return sendJson(res, 200, { ships: [], source: 'unavailable' });
+  }
+
+  if (feed === 'windy-cameras') {
+    const windyKey = String(req?.headers['x-windy-key'] ?? url.searchParams.get('key') ?? '').trim();
+    if (!windyKey) {
+      return sendJson(res, 400, { error: 'Ingresá tu Windy Webcams API Key gratuita en Config.' });
+    }
+    const lat = Number(url.searchParams.get('lat') ?? '-34.6037');
+    const lon = Number(url.searchParams.get('lon') ?? '-58.3816');
+    const radius = Math.min(250, Math.max(25, Number(url.searchParams.get('radius') ?? '250')));
+    try {
+      const r = await fetchWithTimeout(
+        `https://api.windy.com/webcams/api/v3/webcams?nearby=${lat.toFixed(3)},${lon.toFixed(3)},${radius}&include=location,images,player&limit=25`,
+        { headers: { 'x-windy-api-key': windyKey } },
+        8000,
+      );
+      if (!r.ok) {
+        const errTxt = await r.text().catch(() => '');
+        return sendJson(res, r.status, { error: `Windy API HTTP ${r.status}: ${errTxt.slice(0, 120)}` });
+      }
+      const j = (await r.json()) as {
+        webcams?: Array<{
+          webcamId?: number;
+          title?: string;
+          location?: { city?: string; country?: string; latitude?: number; longitude?: number };
+          images?: { current?: { preview?: string } };
+          player?: { live?: string; day?: string };
+        }>;
+      };
+      const cameras = (j.webcams ?? [])
+        .filter((w) => typeof w.location?.latitude === 'number' && typeof w.location?.longitude === 'number')
+        .map((w, idx) => {
+          const liveEmbed = w.player?.live || w.player?.day;
+          const preview = w.images?.current?.preview;
+          return {
+            id: `windy-${w.webcamId || idx}`,
+            name: `Windy · ${w.title || 'Webcam'}`,
+            city: w.location?.city || 'Local',
+            country: w.location?.country || 'Global',
+            category: 'public',
+            stream_type: liveEmbed ? 'iframe' : 'snapshot',
+            stream_url: liveEmbed || preview || '',
+            poster_url: preview,
+            source_network: 'Windy Webcams v3',
+            lat: w.location!.latitude!,
+            lon: w.location!.longitude!,
+            altitude_m: 30,
+            heading_deg: (idx * 55) % 360,
+            fov_deg: 68,
+            range_m: 1100,
+            is_public: true,
+            description: `Webcam en vivo desde Windy API v3 (${w.location?.city || ''}, ${w.location?.country || ''}).`,
+          };
+        })
+        .filter((c) => Boolean(c.stream_url));
+      return sendJson(res, 200, { cameras, source: 'windy-v3-live' });
+    } catch (e) {
+      return sendJson(res, 502, { error: (e as Error).message });
+    }
+  }
+
+  if (feed === 'cisa-kev') {
+    const hit = getCached('feed:cisa-kev:es');
+    if (hit) return sendJson(res, 200, hit);
+    try {
+      const r = await fetchWithTimeout(
+        'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json',
+        {},
+        8000,
+      );
+      if (r.ok) {
+        const j = (await r.json()) as {
+          vulnerabilities?: Array<{
+            cveID?: string;
+            vendorProject?: string;
+            product?: string;
+            vulnerabilityName?: string;
+            dateAdded?: string;
+            shortDescription?: string;
+            knownRansomwareCampaignUse?: string;
+          }>;
+        };
+        const latest = (j.vulnerabilities ?? [])
+          .sort((a, b) => String(b.dateAdded || '').localeCompare(String(a.dateAdded || '')))
+          .slice(0, 12);
+        const items = await Promise.all(
+          latest.map(async (v) => {
+            const nameEs = await translateEnToEs(v.vulnerabilityName || v.cveID || '');
+            const descEs = await translateEnToEs(v.shortDescription || '');
+            return {
+              cveID: v.cveID || '',
+              vendorProject: v.vendorProject || '',
+              product: v.product || '',
+              vulnerabilityName: nameEs,
+              dateAdded: v.dateAdded || '',
+              shortDescription: descEs,
+              knownRansomware: v.knownRansomwareCampaignUse === 'Known' ? 'Usado en Ransomware' : 'Explotado activamente',
+            };
+          }),
+        );
+        const payload = { items, totalCatalog: (j.vulnerabilities ?? []).length, source: 'cisa-kev-es' };
+        setCached('feed:cisa-kev:es', payload, 2 * 60 * 60 * 1000);
+        return sendJson(res, 200, payload);
+      }
+    } catch {}
+    return sendJson(res, 200, { items: [], totalCatalog: 0, source: 'unavailable' });
+  }
+
+  if (feed === 'landing-points') {
+    const hit = getCached('feed:landing-points');
+    if (hit) return sendJson(res, 200, hit);
+
+    // Puntos estratégicos IXP globales + estaciones de aterrizaje de cables submarinos (TeleGeography)
+    const MAJOR_IXPS = [
+      { id: 'ixp-cabase-ba', name: 'IXP CABASE Buenos Aires', kind: 'ixp', country: 'Argentina', lat: -34.6158, lon: -58.3816, detail: 'Principal punto de intercambio de tráfico de Internet en Argentina' },
+      { id: 'ixp-ixbr-sp', name: 'IX.br São Paulo (NIC.br)', kind: 'ixp', country: 'Brasil', lat: -23.5614, lon: -46.6559, detail: 'Mayor IXP de Latinoamérica (+30 Tbps)' },
+      { id: 'ixp-decix-fra', name: 'DE-CIX Frankfurt', kind: 'ixp', country: 'Alemania', lat: 50.1167, lon: 8.6833, detail: 'Mayor nodo de intercambio de Internet de Europa' },
+      { id: 'ixp-linx-lon', name: 'LINX Londres', kind: 'ixp', country: 'Reino Unido', lat: 51.5095, lon: -0.0044, detail: 'London Internet Exchange — nodo crítico Atlántico' },
+      { id: 'ixp-equinix-ash', name: 'Equinix Ashburn (DC)', kind: 'ixp', country: 'EE. UU.', lat: 39.0438, lon: -77.4874, detail: 'Mayor concentración mundial de centros de datos y tránsito IP' },
+      { id: 'ixp-amsix', name: 'AMS-IX Ámsterdam', kind: 'ixp', country: 'Países Bajos', lat: 52.3567, lon: 4.9508, detail: 'Amsterdam Internet Exchange — backbone europeo' },
+      { id: 'ixp-jpix', name: 'JPIX Tokio', kind: 'ixp', country: 'Japón', lat: 35.6895, lon: 139.6917, detail: 'Japan Internet Exchange — nodo crítico Asia-Pacífico' },
+      { id: 'ixp-sgix', name: 'SGIX Singapur', kind: 'ixp', country: 'Singapur', lat: 1.2902, lon: 103.8519, detail: 'Hub submarino del Sudeste Asiático' },
+    ];
+
+    const points: Array<Record<string, unknown>> = [...MAJOR_IXPS];
+    try {
+      const r = await fetchWithTimeout(
+        'https://www.submarinecablemap.com/api/v3/landing-point/landing-point-geo.json',
+        {},
+        9000,
+      );
+      if (r.ok) {
+        const j = (await r.json()) as {
+          features?: Array<{
+            properties?: { id?: string; name?: string };
+            geometry?: { coordinates?: [number, number] };
+          }>;
+        };
+        const feats = j.features ?? [];
+        // Priorizar estaciones clave de Sudamérica/Argentina (Las Toninas, Fortaleza, Valparaíso, etc.) + muestreo global
+        const priority = feats.filter((f) =>
+          /toninas|fortaleza|santos|valparaiso|manta|miami|bilbao|sines|lisbon|marseille|singapore|tokyo|sydney|new york|bude|fujairah|alexandria|cape town/i.test(
+            f.properties?.name || '',
+          ),
+        );
+        const sampled = feats.filter((_, idx) => idx % 22 === 0);
+        const merged = [...priority, ...sampled];
+        const seen = new Set<string>();
+        merged.forEach((f, idx) => {
+          const id = f.properties?.id || `lp-${idx}`;
+          if (seen.has(id) || !Array.isArray(f.geometry?.coordinates)) return;
+          seen.add(id);
+          const [lon, lat] = f.geometry.coordinates;
+          const rawName = f.properties?.name || 'Estación Submarina';
+          const parts = rawName.split(',');
+          points.push({
+            id: `lp-${id}`,
+            name: translateCountryFragment(rawName),
+            kind: 'landing',
+            country: translateCountryFragment((parts[parts.length - 1] || 'Global').trim()),
+            lat: Number(lat),
+            lon: Number(lon),
+            detail: 'Estación costera de aterrizaje de cables submarinos (TeleGeography)',
+          });
+        });
+      }
+    } catch {}
+    const payload = { points: points.slice(0, 110), source: 'telegeography+ixp' };
+    setCached('feed:landing-points', payload, 12 * 60 * 60 * 1000);
+    return sendJson(res, 200, payload);
+  }
+
+  if (feed === 'space-weather') {
+    const hit = getCached('feed:space-weather:es');
+    if (hit) return sendJson(res, 200, hit);
+    try {
+      const [kpRes, alRes] = await Promise.all([
+        fetchWithTimeout('https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json', {}, 6000),
+        fetchWithTimeout('https://services.swpc.noaa.gov/products/alerts.json', {}, 6000).catch(() => null),
+      ]);
+      let kpIndex = 1.0;
+      let updatedAt = new Date().toISOString();
+      if (kpRes.ok) {
+        const rows = (await kpRes.json()) as Array<{ Kp?: number; time_tag?: string }>;
+        const last = Array.isArray(rows) ? rows[rows.length - 1] : null;
+        if (last && typeof last.Kp === 'number') {
+          kpIndex = Number(last.Kp.toFixed(2));
+          updatedAt = last.time_tag || updatedAt;
+        }
+      }
+      const stormLevelEs =
+        kpIndex >= 8
+          ? 'Tormenta G4–G5 (Severa/Extrema)'
+          : kpIndex >= 7
+            ? 'Tormenta G3 (Fuerte)'
+            : kpIndex >= 6
+              ? 'Tormenta G2 (Moderada)'
+              : kpIndex >= 5
+                ? 'Tormenta G1 (Menor)'
+                : kpIndex >= 4
+                  ? 'Actividad Geomagnética Elevada'
+                  : 'Campo Geomagnético Tranquilo';
+      const gpsRiskEs =
+        kpIndex >= 6
+          ? 'Alto riesgo de interferencia en GPS, radio HF y satélites LEO'
+          : kpIndex >= 4
+            ? 'Posibles fluctuaciones menores en GPS y radio polar'
+            : 'Operación normal de satélites, GPS y comunicaciones';
+      const auroraLatDeg = Math.max(46, Math.round(67 - kpIndex * 2.2));
+
+      const alerts: Array<{ id: string; time: string; messageEs: string }> = [];
+      if (alRes && alRes.ok) {
+        const rawAlerts = (await alRes.json()) as Array<{ product_id?: string; issue_datetime?: string; message?: string }>;
+        const top3 = (Array.isArray(rawAlerts) ? rawAlerts : []).slice(0, 4);
+        for (let i = 0; i < top3.length; i++) {
+          const a = top3[i];
+          const firstLines = String(a.message || '')
+            .split(/\r?\n/)
+            .filter((l) => l.trim() && !l.startsWith('Space Weather Message') && !l.startsWith('Serial Number'))
+            .slice(0, 3)
+            .join(' · ');
+          const msgEs = await translateEnToEs(firstLines || 'Aviso espacial NOAA SWPC');
+          alerts.push({
+            id: `swpc-${i}-${a.product_id || i}`,
+            time: a.issue_datetime || updatedAt,
+            messageEs: msgEs,
+          });
+        }
+      }
+
+      const payload = { kpIndex, stormLevelEs, gpsRiskEs, auroraLatDeg, updatedAt, alerts };
+      setCached('feed:space-weather:es', payload, 15 * 60 * 1000);
+      return sendJson(res, 200, payload);
+    } catch {}
+    return sendJson(res, 200, {
+      kpIndex: 1,
+      stormLevelEs: 'Sin datos NOAA',
+      gpsRiskEs: 'Normal',
+      auroraLatDeg: 65,
+      updatedAt: new Date().toISOString(),
+      alerts: [],
+    });
+  }
+
+  if (feed === 'launches') {
+    const hit = getCached('feed:launches:es');
+    if (hit) return sendJson(res, 200, hit);
+    try {
+      const r = await fetchWithTimeout('https://ll.thespacedevs.com/2.2.0/launch/upcoming/?limit=10', {}, 8000);
+      if (r.ok) {
+        const j = (await r.json()) as {
+          results?: Array<{
+            id?: string;
+            name?: string;
+            net?: string;
+            status?: { name?: string };
+            launch_service_provider?: { name?: string };
+            mission?: { description?: string };
+            pad?: { name?: string; latitude?: string; longitude?: string; location?: { name?: string } };
+            webcast_live?: boolean;
+          }>;
+        };
+        const statusEsMap = (s?: string) => {
+          const l = (s || '').toLowerCase();
+          if (l.includes('go')) return 'Confirmado para despegue';
+          if (l.includes('tbc')) return 'Por confirmar (TBC)';
+          if (l.includes('tbd')) return 'Fecha estimada (TBD)';
+          if (l.includes('hold')) return 'En espera';
+          return 'Programado';
+        };
+        const raw = (j.results ?? []).filter(
+          (l) => Number.isFinite(Number(l.pad?.latitude)) && Number.isFinite(Number(l.pad?.longitude)),
+        );
+        const launches = await Promise.all(
+          raw.slice(0, 8).map(async (l, idx) => {
+            const descEs = l.mission?.description
+              ? await translateEnToEs(l.mission.description.slice(0, 260))
+              : 'Misión espacial programada.';
+            return {
+              id: l.id || `launch-${idx}`,
+              name: l.name || 'Lanzamiento Espacial',
+              provider: l.launch_service_provider?.name || 'Agencia Espacial',
+              padName: l.pad?.name || 'Plataforma de lanzamiento',
+              locationName: translateCountryFragment(l.pad?.location?.name || 'Puerto espacial'),
+              net: l.net || new Date().toISOString(),
+              statusEs: statusEsMap(l.status?.name),
+              missionSummary: descEs,
+              lat: Number(l.pad!.latitude),
+              lon: Number(l.pad!.longitude),
+              url: `https://spacelaunchnow.me/launch/${l.id || ''}`,
+            };
+          }),
+        );
+        const payload = { launches, source: 'launch-library-2' };
+        setCached('feed:launches:es', payload, 30 * 60 * 1000);
+        return sendJson(res, 200, payload);
+      }
+    } catch {}
+    return sendJson(res, 200, { launches: [], source: 'unavailable' });
+  }
+
+  if (feed === 'radios') {
+    const cc = String(url.searchParams.get('country') ?? 'AR').toUpperCase().slice(0, 2);
+    const cacheKey = `feed:radios:${cc}`;
+    const hit = getCached(cacheKey);
+    if (hit) return sendJson(res, 200, hit);
+    try {
+      const endpoint =
+        cc === 'ES' || cc === 'AR' || cc === 'MX' || cc === 'CL' || cc === 'CO' || cc === 'UY' || cc === 'US' || cc === 'GB' || cc === 'JP'
+          ? `https://de1.api.radio-browser.info/json/stations/search?countrycode=${cc}&limit=12&order=votes&reverse=true&hidebroken=true`
+          : `https://de1.api.radio-browser.info/json/stations/search?language=spanish&limit=12&order=votes&reverse=true&hidebroken=true`;
+      const r = await fetchWithTimeout(endpoint, {}, 6500);
+      if (r.ok) {
+        const list = (await r.json()) as Array<{
+          stationuuid?: string;
+          name?: string;
+          country?: string;
+          language?: string;
+          tags?: string;
+          url_resolved?: string;
+          favicon?: string;
+        }>;
+        const stations = (Array.isArray(list) ? list : [])
+          .filter((s) => s.url_resolved && /^https?:\/\//i.test(s.url_resolved))
+          .slice(0, 10)
+          .map((s, idx) => ({
+            id: s.stationuuid || `radio-${cc}-${idx}`,
+            name: (s.name || 'Radio en vivo').trim(),
+            country: translateCountryFragment(s.country || cc),
+            language: s.language || 'español',
+            tags: s.tags || 'noticias',
+            streamUrl: s.url_resolved!,
+            favicon: s.favicon || undefined,
+          }));
+        const payload = { stations, country: cc };
+        setCached(cacheKey, payload, 20 * 60 * 1000);
+        return sendJson(res, 200, payload);
+      }
+    } catch {}
+    return sendJson(res, 200, { stations: [], country: cc });
+  }
+
+  if (feed === 'place-search') {
+    const q = String(url.searchParams.get('q') ?? '').trim();
+    if (q.length < 2) return sendJson(res, 200, { results: [] });
+    const cacheKey = `place:${q.toLowerCase()}`;
+    const hit = getCached(cacheKey);
+    if (hit) return sendJson(res, 200, hit);
+    try {
+      const r = await fetchWithTimeout(
+        `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&limit=6&accept-language=es`,
+        { headers: { 'User-Agent': 'GeoEye-F3nix/1.0 (OSINT Globe)' } },
+        6000,
+      );
+      if (r.ok) {
+        const list = (await r.json()) as Array<{ display_name?: string; lat?: string; lon?: string; type?: string }>;
+        const results = (Array.isArray(list) ? list : [])
+          .filter((x) => Number.isFinite(Number(x.lat)) && Number.isFinite(Number(x.lon)))
+          .map((x) => ({
+            name: x.display_name || q,
+            lat: Number(x.lat),
+            lon: Number(x.lon),
+            type: x.type || 'lugar',
+          }));
+        const payload = { results };
+        setCached(cacheKey, payload, 60 * 60 * 1000);
+        return sendJson(res, 200, payload);
+      }
+    } catch {}
+    return sendJson(res, 200, { results: [] });
+  }
+
+  sendJson(res, 404, { error: `Feed desconocido: ${feed}` });
+}
+
+export async function handleApiRequest(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+  if (!req.url || !req.url.startsWith('/api/')) {
+    return false;
+  }
+  try {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/shodan-audit') {
+      const target = url.searchParams.get('target') ?? '';
+      await handleShodanAudit(target, res);
+      return true;
+    }
+    if (url.pathname === '/api/cve-info') {
+      const id = url.searchParams.get('id') ?? '';
+      await handleCveInfo(id, res);
+      return true;
+    }
+    if (url.pathname === '/api/subdomains') {
+      const domain = url.searchParams.get('domain') ?? '';
+      await handleSubdomains(domain, res);
+      return true;
+    }
+    if (url.pathname === '/api/telegram-notify') {
+      await handleTelegramNotify(req, res);
+      return true;
+    }
+    if (url.pathname.startsWith('/api/feeds/')) {
+      const feed = url.pathname.replace('/api/feeds/', '').split('/')[0];
+      await handleLiveFeed(feed, url, res, req);
+      return true;
+    }
+    return false;
+  } catch (err) {
+    sendJson(res, 500, { error: `Proxy error: ${(err as Error).message}` });
+    return true;
+  }
+}
+
+export function geoeyeDevProxyPlugin(): Plugin {
+  return {
+    name: 'geoeye-f3nix-dev-proxy',
+    configureServer(server: ViteDevServer) {
+      server.middlewares.use(async (req: IncomingMessage, res: ServerResponse, next: () => void) => {
+        const handled = await handleApiRequest(req, res);
+        if (!handled) next();
+      });
+    },
+  };
+}

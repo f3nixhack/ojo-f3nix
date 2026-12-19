@@ -1,0 +1,84 @@
+{
+  "name": "ojo-f3nix",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Ojo F3nix — Centro de Operaciones 3D, Ciberseguridad, Cámaras y Datos Mundiales en Vivo (100% Gratis)",
+  "author": "f3nixhack",
+  "license": "MIT",
+  "type": "module",
+  "main": "dist-electron/main.cjs",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build && node scripts/build-server.mjs",
+    "start": "node dist-server/prodServer.mjs",
+    "electron:start": "npm run build && electron .",
+    "dist:win": "node scripts/generate-icon.mjs && npm run build && electron-builder --win",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "build": {
+    "appId": "com.f3nixhack.ojof3nix",
+    "productName": "Ojo F3nix",
+    "npmRebuild": false,
+    "asar": true,
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "build/icon.png",
+      "!node_modules/**/*"
+    ],
+    "win": {
+      "icon": "build/icon.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Ojo F3nix",
+      "artifactName": "Ojo-F3nix-Setup-${version}.exe"
+    },
+    "portable": {
+      "artifactName": "Ojo-F3nix-Portable-${version}.exe"
+    }
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.49.4",
+    "@tensorflow-models/coco-ssd": "^2.2.3",
+    "@tensorflow/tfjs": "^4.22.0",
+    "cesium": "^1.127.0",
+    "hls.js": "^1.7.5",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "satellite.js": "^5.0.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.14",
+    "@types/node": "^22.13.10",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "tailwindcss": "^4.0.14",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.2",
+    "vite-plugin-static-copy": "^2.3.0"
+  }
+}
