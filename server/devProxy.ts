@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import tls from 'node:tls';
-import { resolveCountryCoords, resolvePlaceFromText, translateCountryFragment } from './geoCentroids';
+import { resolveCountryCoords, resolvePlaceFromText, translateCountryFragment } from './geoCentroids.js';
 
 const GITHUB_REPO = 'f3nixhack/ojo-f3nix';
 const IS_PUBLIC_CLOUD = Boolean(process.env.VERCEL || process.env.RENDER || process.env.PUBLIC_WEB_MODE === '1');

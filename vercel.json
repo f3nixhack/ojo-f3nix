@@ -2,7 +2,7 @@
   "buildCommand": "npm run build:web",
   "outputDirectory": "dist",
   "functions": {
-    "api/[...route].ts": {
+    "api/index.ts": {
       "maxDuration": 30
     }
   },
@@ -21,6 +21,10 @@
     }
   ],
   "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "/api/index?__p=:path*"
+    },
     {
       "source": "/((?!api/|cesium/|assets/).*)",
       "destination": "/index.html"
