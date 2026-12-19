@@ -1,6 +1,21 @@
-# Ojo F3nix — Centro de Operaciones 3D y Ciberseguridad (100% Gratis)
+<div align="center">
+  <img src="build/icon.png" alt="Ojo F3nix" width="84" />
+  <h1>Ojo F3nix — Centro de Operaciones 3D y Ciberseguridad</h1>
+  <p><strong>Plataforma geoespacial 3D, OSINT defensivo, cámaras públicas en vivo y monitoreo mundial en tiempo real — 100% en español y 100% gratis (<code>$0</code>, sin tarjeta).</strong></p>
+</div>
 
-**Ojo F3nix** es una plataforma de visualización geoespacial 3D, inteligencia cibernética (OSINT defensivo), cámaras públicas en vivo y monitoreo planetario en tiempo real, **totalmente en español** y construida sobre un **stack 100% gratuito (`$0`, sin tarjeta de crédito)**.
+---
+
+## Vista Previa en Vivo
+
+### 1. Globo 3D en Tiempo Real (Satélites ISS, Clima Mundial, Cables Submarinos y Día/Noche)
+![Vista Principal 3D de Ojo F3nix](docs/screenshots/01-globo-3d-en-vivo.png)
+
+### 2. Cámaras CCTV Públicas en Vivo con Cono de Visión 3D
+![Cámaras CCTV en Vivo con Cono 3D](docs/screenshots/02-camaras-cctv-cono-3d.png)
+
+### 3. Ciberseguridad Shodan + Filtro Térmico FLIR + Centro de Mando
+![Ciberseguridad Shodan, Filtro Térmico FLIR y Herramientas Tácticas](docs/screenshots/03-shodan-flir-centro-mando.png)
 
 ---
 
