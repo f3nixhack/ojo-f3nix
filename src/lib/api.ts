@@ -264,6 +264,18 @@ export async function fetchDotCameras(): Promise<{ cameras: CameraFeed[]; source
   return { cameras: data.cameras ?? [], source: data.source ?? 'gov-dot' };
 }
 
+export async function fetchTrackedFlightByHex(
+  hex: string,
+): Promise<{ flight: FlightAircraft | null; seenSec?: number; updatedAt?: string }> {
+  try {
+    const res = await fetch(`/api/feeds/flight-track?hex=${encodeURIComponent(hex.trim())}&_t=${Date.now()}`);
+    if (!res.ok) return { flight: null };
+    return (await res.json()) as { flight: FlightAircraft | null; seenSec?: number; updatedAt?: string };
+  } catch {
+    return { flight: null };
+  }
+}
+
 export async function fetchMilitaryFlights(): Promise<{ flights: FlightAircraft[]; source: string }> {
   const res = await fetch('/api/feeds/military');
   if (!res.ok) return { flights: [], source: 'error' };

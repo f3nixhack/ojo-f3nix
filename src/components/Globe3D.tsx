@@ -88,7 +88,16 @@ interface Globe3DProps {
   interactionMode: 'normal' | 'ruler' | 'geofence' | 'note';
   correlation: CorrelationContext | null;
   flyTo: FlyToTarget | null;
-  trackCoords: { lat: number; lon: number; height: number } | null;
+  trackCoords: {
+    lat: number;
+    lon: number;
+    altM: number;
+    rangeM: number;
+    headingDeg?: number;
+    mode?: 'top' | 'chase';
+    label?: string;
+    trailPoints?: Array<{ lat: number; lon: number; altM: number }>;
+  } | null;
   onSelectEntity: (entity: SelectedEntity | null) => void;
   onGlobePickPoint?: (lat: number, lon: number) => void;
   onCursorMove?: (coords: { lat: number; lon: number; altKm: number }) => void;
@@ -124,7 +133,8 @@ type DataSourceKey =
   | 'weather'
   | 'geofences'
   | 'ruler'
-  | 'correlation';
+  | 'correlation'
+  | 'trackLock';
 
 function createBaseImageryProvider(mode: BaseMapMode): Cesium.ImageryProvider {
   if (mode === 'dark') {
@@ -289,6 +299,7 @@ export function Globe3D({
       'geofences',
       'ruler',
       'correlation',
+      'trackLock',
     ];
     const sources = {} as Record<DataSourceKey, Cesium.CustomDataSource>;
     keys.forEach((k) => {
@@ -554,19 +565,88 @@ export function Globe3D({
     });
   }, [flyTo]);
 
-  // 7. Camera Lock / Seguimiento en Vivo (aviones o satélites)
+  // 7. Camera Lock / Seguimiento Real en Vivo (centrado exacto con lookAt + retícula y estela 3D)
   useEffect(() => {
     const viewer = viewerRef.current;
-    if (!viewer || viewer.isDestroyed() || !trackCoords) return;
-    viewer.camera.flyTo({
-      destination: Cesium.Cartesian3.fromDegrees(trackCoords.lon, trackCoords.lat, trackCoords.height),
-      orientation: {
-        heading: 0,
-        pitch: Cesium.Math.toRadians(-72),
-        roll: 0,
-      },
-      duration: 0.9,
-    });
+    const ds = dataSourcesRef.current?.trackLock;
+    if (!viewer || viewer.isDestroyed()) return;
+
+    if (!trackCoords) {
+      if (ds) ds.entities.removeAll();
+      // Liberar el marco de referencia de cámara para volver al movimiento libre del globo
+      try {
+        viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+      } catch {}
+      return;
+    }
+
+    const targetPos = Cesium.Cartesian3.fromDegrees(trackCoords.lon, trackCoords.lat, trackCoords.altM);
+    const isChase = trackCoords.mode === 'chase' && typeof trackCoords.headingDeg === 'number';
+    const headingRad = isChase ? Cesium.Math.toRadians(trackCoords.headingDeg!) : 0;
+    const pitchRad = Cesium.Math.toRadians(isChase ? -26 : -86);
+    const rangeM = Math.max(8_000, trackCoords.rangeM);
+
+    viewer.camera.lookAt(targetPos, new Cesium.HeadingPitchRange(headingRad, pitchRad, rangeM));
+
+    if (ds) {
+      ds.entities.removeAll();
+      const lockColor = Cesium.Color.fromCssColorString('#34d399');
+      // Retícula / punto luminoso exacto sobre el objetivo seguido
+      ds.entities.add({
+        position: targetPos,
+        point: {
+          pixelSize: 12,
+          color: lockColor.withAlpha(0.35),
+          outlineColor: lockColor,
+          outlineWidth: 2,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY,
+        },
+        label: trackCoords.label
+          ? {
+              text: `🎯 ${trackCoords.label}`,
+              font: '700 11px "JetBrains Mono", monospace',
+              fillColor: lockColor,
+              showBackground: true,
+              backgroundColor: Cesium.Color.fromCssColorString('#031712').withAlpha(0.88),
+              backgroundPadding: new Cesium.Cartesian2(6, 3),
+              pixelOffset: new Cesium.Cartesian2(0, -24),
+              disableDepthTestDistance: Number.POSITIVE_INFINITY,
+            }
+          : undefined,
+      });
+
+      // Línea vertical al suelo para referencia espacial 3D del avión
+      if (trackCoords.altM > 500 && trackCoords.altM < 80_000) {
+        ds.entities.add({
+          polyline: {
+            positions: [
+              Cesium.Cartesian3.fromDegrees(trackCoords.lon, trackCoords.lat, 0),
+              targetPos,
+            ],
+            width: 1.5,
+            material: new Cesium.PolylineDashMaterialProperty({
+              color: lockColor.withAlpha(0.65),
+              dashLength: 10,
+            }),
+          },
+        });
+      }
+
+      // Estela 3D brillante del recorrido en vivo del avión seguido
+      const pts = trackCoords.trailPoints;
+      if (pts && pts.length >= 2) {
+        ds.entities.add({
+          polyline: {
+            positions: pts.map((p) => Cesium.Cartesian3.fromDegrees(p.lon, p.lat, p.altM)),
+            width: 3,
+            material: new Cesium.PolylineGlowMaterialProperty({
+              glowPower: 0.25,
+              color: Cesium.Color.fromCssColorString('#22d3ee').withAlpha(0.92),
+            }),
+          },
+        });
+      }
+    }
   }, [trackCoords]);
 
   // 8. Shodan Assets

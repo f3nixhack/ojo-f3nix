@@ -102,6 +102,7 @@ import {
   fetchSubdomainMap,
   fetchSubmarineCables,
   fetchTorNodes,
+  fetchTrackedFlightByHex,
   fetchWeatherRadarMeta,
   fetchWindyCameras,
   fetchWorldWeather,
@@ -380,6 +381,10 @@ export default function App() {
   const [rulerPoints, setRulerPoints] = useState<RulerPoint[]>([]);
   const [interactionMode, setInteractionMode] = useState<'normal' | 'ruler' | 'geofence' | 'note'>('normal');
   const [trackTarget, setTrackTarget] = useState<TrackTarget | null>(null);
+  const [trackCameraMode, setTrackCameraMode] = useState<'top' | 'chase'>('top');
+  const [trackedFlightLive, setTrackedFlightLive] = useState<FlightAircraft | null>(null);
+  const [trackedFlightTrail, setTrackedFlightTrail] = useState<Array<{ lat: number; lon: number; altM: number }>>([]);
+  const [trackLastSyncTs, setTrackLastSyncTs] = useState<number>(0);
   const [subdomainInput, setSubdomainInput] = useState('');
 
   // Buscador Global, Buscador Vuelos, Patrulla, Radio y Captura PNG
@@ -1711,19 +1716,131 @@ export default function App() {
       });
   }, [socAlerts, notifyTelegramSafe]);
 
-  // Camera Lock live coordinate resolution
+  // Seguimiento REAL en vivo para aeronaves: sondeo directo a adsb.lol cada 4s + interpolación suave cada 1s
+  useEffect(() => {
+    if (!trackTarget || trackTarget.kind !== 'flight') {
+      setTrackedFlightLive(null);
+      setTrackedFlightTrail([]);
+      return;
+    }
+
+    const pool = trackTarget.isMilitary ? militaryFlights : flights;
+    const initial = pool.find((f) => f.hex === trackTarget.id) || null;
+    if (initial) {
+      setTrackedFlightLive(initial);
+      const initAltM = Math.max(1500, initial.alt_ft * 0.3048);
+      setTrackedFlightTrail([{ lat: initial.lat, lon: initial.lon, altM: initAltM }]);
+      setTrackLastSyncTs(Date.now());
+    }
+
+    let cancelled = false;
+    const syncRealAdsb = async () => {
+      const res = await fetchTrackedFlightByHex(trackTarget.id);
+      if (cancelled || !res.flight) return;
+      const fresh: FlightAircraft = {
+        ...res.flight,
+        isMilitary: trackTarget.isMilitary,
+      };
+      setTrackedFlightLive(fresh);
+      setTrackLastSyncTs(Date.now());
+
+      const altM = Math.max(1500, fresh.alt_ft * 0.3048);
+      setTrackedFlightTrail((prev) => {
+        const last = prev[prev.length - 1];
+        if (last && Math.abs(last.lat - fresh.lat) < 0.0002 && Math.abs(last.lon - fresh.lon) < 0.0002) {
+          return prev;
+        }
+        return [...prev, { lat: fresh.lat, lon: fresh.lon, altM }].slice(-120);
+      });
+
+      // Actualizar posición del ícono del avión en el globo y en el Inspector abierto
+      const updater = (list: FlightAircraft[]) => {
+        let found = false;
+        const next = list.map((f) => {
+          if (f.hex === fresh.hex) {
+            found = true;
+            return { ...f, ...fresh };
+          }
+          return f;
+        });
+        return found ? next : [fresh, ...next];
+      };
+      if (trackTarget.isMilitary) {
+        setMilitaryFlights(updater);
+      } else {
+        setFlights(updater);
+      }
+      setSelected((prev) =>
+        prev && prev.kind === 'flight' && prev.data.hex === fresh.hex ? { kind: 'flight', data: fresh } : prev,
+      );
+    };
+
+    syncRealAdsb();
+    const pollId = window.setInterval(syncRealAdsb, 4_000);
+
+    // Movimiento fluido cada 1s por velocidad/rumbo real entre paquetes ADS-B (para que la cámara acompañe sin saltos)
+    const stepId = window.setInterval(() => {
+      setTrackedFlightLive((prev) => {
+        if (!prev || prev.speed_kt < 15) return prev;
+        const distKm = (prev.speed_kt * 1.852) / 3600;
+        const radH = (prev.heading * Math.PI) / 180;
+        const dLat = (distKm * Math.cos(radH)) / 111.32;
+        const cosLat = Math.max(0.15, Math.cos((prev.lat * Math.PI) / 180));
+        const dLon = (distKm * Math.sin(radH)) / (111.32 * cosLat);
+        const moved: FlightAircraft = {
+          ...prev,
+          lat: prev.lat + dLat,
+          lon: prev.lon + dLon,
+        };
+        const mover = (list: FlightAircraft[]) => list.map((f) => (f.hex === moved.hex ? { ...f, lat: moved.lat, lon: moved.lon } : f));
+        if (trackTarget.isMilitary) setMilitaryFlights(mover);
+        else setFlights(mover);
+        return moved;
+      });
+    }, 1_000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(pollId);
+      window.clearInterval(stepId);
+    };
+  }, [trackTarget]);
+
+  // Camera Lock live coordinate resolution (centrado real con lookAt + estela 3D)
   const trackCoords = useMemo(() => {
     if (!trackTarget) return null;
     if (trackTarget.kind === 'satellite') {
       const sat = satellites.find((s) => s.id === trackTarget.id);
       if (!sat) return null;
-      return { lat: sat.lat, lon: sat.lon, height: sat.altKm * 1000 + 2_200_000 };
+      return {
+        lat: sat.lat,
+        lon: sat.lon,
+        altM: sat.altKm * 1000,
+        rangeM: 2_200_000,
+        mode: 'top' as const,
+        label: sat.name,
+      };
     }
     const pool = trackTarget.isMilitary ? militaryFlights : flights;
-    const fl = pool.find((f) => f.hex === trackTarget.id);
+    const fl = trackedFlightLive && trackedFlightLive.hex === trackTarget.id
+      ? trackedFlightLive
+      : pool.find((f) => f.hex === trackTarget.id);
     if (!fl) return null;
-    return { lat: fl.lat, lon: fl.lon, height: Math.max(25_000, fl.alt_ft * 0.3048 + 20_000) };
-  }, [trackTarget, satellites, flights, militaryFlights]);
+    const altM = Math.max(1500, fl.alt_ft * 0.3048);
+    const trail = trackedFlightTrail.length > 0
+      ? [...trackedFlightTrail, { lat: fl.lat, lon: fl.lon, altM }]
+      : [{ lat: fl.lat, lon: fl.lon, altM }];
+    return {
+      lat: fl.lat,
+      lon: fl.lon,
+      altM,
+      rangeM: trackCameraMode === 'chase' ? 16_000 : 28_000,
+      headingDeg: fl.heading,
+      mode: trackCameraMode,
+      label: `${fl.callsign} · ${Math.round(fl.alt_ft).toLocaleString()} ft · ${fl.speed_kt} kt`,
+      trailPoints: trail,
+    };
+  }, [trackTarget, satellites, flights, militaryFlights, trackedFlightLive, trackedFlightTrail, trackCameraMode]);
 
   // Total Ruler distance
   const rulerTotalKm = useMemo(() => {
@@ -3730,9 +3847,30 @@ export default function App() {
 
         {/* Camera Lock indicator pill */}
         {trackTarget && (
-          <div className="pointer-events-auto flex items-center gap-2 px-3 py-1.5 rounded-xl border border-emerald-400/55 bg-emerald-950/90 text-emerald-200 font-mono text-[11px] shadow-lg">
-            <LocateFixed className="w-3.5 h-3.5 animate-pulse" />
-            <span>SIGUIENDO: {trackTarget.label}</span>
+          <div className="pointer-events-auto flex items-center gap-2 px-3 py-1.5 rounded-xl border border-emerald-400/60 bg-emerald-950/92 text-emerald-200 font-mono text-[11px] shadow-lg">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping shrink-0" />
+            <LocateFixed className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+            <span>
+              EN VIVO: <strong>{trackTarget.label}</strong>
+              {trackedFlightLive && trackTarget.kind === 'flight'
+                ? ` · ${Math.round(trackedFlightLive.alt_ft).toLocaleString()} ft · ${trackedFlightLive.speed_kt} kt`
+                : ''}
+            </span>
+            {trackTarget.kind === 'flight' && (
+              <button
+                type="button"
+                onClick={() => setTrackCameraMode((m) => (m === 'top' ? 'chase' : 'top'))}
+                className="px-1.5 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/45 text-[10px] text-emerald-100 cursor-pointer"
+                title="Alternar cámara Cenital / Persecución 3D detrás del avión"
+              >
+                {trackCameraMode === 'top' ? '🎯 Cenital' : '✈️ 3D Atrás'}
+              </button>
+            )}
+            {trackLastSyncTs > 0 && trackTarget.kind === 'flight' && (
+              <span className="text-[9.5px] text-emerald-300/80 hidden xl:inline">
+                ADS-B {Math.max(0, Math.round((nowTs - trackLastSyncTs) / 1000))}s
+              </span>
+            )}
             <button
               onClick={() => setTrackTarget(null)}
               className="p-0.5 rounded hover:bg-emerald-800/70 cursor-pointer"
@@ -3806,6 +3944,40 @@ export default function App() {
           )}
         </div>
       </footer>
+      )}
+
+      {/* MOBILE CAMERA LOCK PILL (< 768px) */}
+      {!tvMode && trackTarget && (
+        <div className="md:hidden fixed bottom-[66px] left-2 right-2 z-30 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl border border-emerald-400/60 bg-emerald-950/95 text-emerald-100 font-mono text-[10.5px] shadow-xl">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping shrink-0" />
+            <span className="truncate">
+              <strong>{trackTarget.label}</strong>
+              {trackedFlightLive && trackTarget.kind === 'flight'
+                ? ` · ${Math.round(trackedFlightLive.alt_ft).toLocaleString()} ft · ${trackedFlightLive.speed_kt} kt`
+                : ''}
+            </span>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            {trackTarget.kind === 'flight' && (
+              <button
+                type="button"
+                onClick={() => setTrackCameraMode((m) => (m === 'top' ? 'chase' : 'top'))}
+                className="px-1.5 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/45 text-[10px] cursor-pointer"
+              >
+                {trackCameraMode === 'top' ? '🎯 Cenital' : '✈️ 3D'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setTrackTarget(null)}
+              className="p-0.5 rounded bg-emerald-900/80 text-emerald-200 cursor-pointer"
+              title="Soltar seguimiento"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
       )}
 
       {/* NATIVE-STYLE MOBILE BOTTOM NAV BAR (< 768px) */}

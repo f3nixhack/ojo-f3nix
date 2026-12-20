@@ -7,7 +7,8 @@ function applyCdnCacheHeader(urlPath: string, res: ServerResponse) {
     urlPath.startsWith('/api/shodan-audit') ||
     urlPath.startsWith('/api/phishing-check') ||
     urlPath.startsWith('/api/pwned-range') ||
-    urlPath.startsWith('/api/feeds/my-location')
+    urlPath.startsWith('/api/feeds/my-location') ||
+    urlPath.startsWith('/api/feeds/flight-track')
   ) {
     res.setHeader('Cache-Control', 'no-store');
     return;

@@ -1406,6 +1406,43 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
     }
   }
 
+  if (feed === 'flight-track') {
+    const hex = String(url.searchParams.get('hex') ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^0-9a-f]/g, '');
+    if (hex.length < 4 || hex.length > 8) {
+      return sendJson(res, 400, { flight: null, error: 'Código ICAO hex inválido.' });
+    }
+    try {
+      const r = await fetchWithTimeout(`https://api.adsb.lol/v2/hex/${hex}`, {}, 6500);
+      if (r.ok) {
+        const j = (await r.json()) as { ac?: Array<Record<string, unknown>> };
+        const a = (j.ac ?? []).find((x) => typeof x.lat === 'number' && typeof x.lon === 'number');
+        if (a) {
+          return sendJson(res, 200, {
+            flight: {
+              hex: String(a.hex || hex),
+              callsign: String(a.flight || a.r || hex).trim() || hex,
+              lat: Number(a.lat),
+              lon: Number(a.lon),
+              alt_ft: Number(a.alt_baro === 'ground' ? 0 : (a.alt_baro ?? a.alt_geom ?? 0)) || 0,
+              speed_kt: Math.round(Number(a.gs ?? 0)),
+              heading: Number(a.track ?? a.true_heading ?? a.mag_heading ?? 0),
+              aircraft_type: String(a.t || 'N/A'),
+              registration: String(a.r || ''),
+              squawk: a.squawk ? String(a.squawk) : undefined,
+              source: 'adsb.lol-live',
+            },
+            seenSec: typeof a.seen_pos === 'number' ? Number(a.seen_pos) : 0,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
+    } catch {}
+    return sendJson(res, 200, { flight: null, updatedAt: new Date().toISOString() });
+  }
+
   if (feed === 'flights') {
     const lat = Number(url.searchParams.get('lat') ?? '-34.6037');
     const lon = Number(url.searchParams.get('lon') ?? '-58.3816');
