@@ -10,6 +10,31 @@ import { resolveCountryCoords, resolvePlaceFromText, translateCountryFragment } 
 const GITHUB_REPO = 'f3nixhack/ojo-f3nix';
 const IS_PUBLIC_CLOUD = Boolean(process.env.VERCEL || process.env.RENDER || process.env.PUBLIC_WEB_MODE === '1');
 
+let cachedLocalWindyKey: string | null = null;
+function getServerWindyKey(): string {
+  const fromEnv = (process.env.WINDY_WEBCAMS_API_KEY || '').trim();
+  if (fromEnv) return fromEnv;
+  if (cachedLocalWindyKey !== null) return cachedLocalWindyKey;
+  try {
+    const candidates = [
+      path.resolve(process.cwd(), '.env.local'),
+      path.resolve(process.cwd(), '.env'),
+      typeof __dirname !== 'undefined' ? path.resolve(__dirname, '..', '.env.local') : '',
+    ].filter(Boolean);
+    for (const p of candidates) {
+      if (!fs.existsSync(p)) continue;
+      const raw = fs.readFileSync(p, 'utf8');
+      const m = raw.match(/^\s*WINDY_WEBCAMS_API_KEY\s*=\s*(.+)\s*$/m);
+      if (m?.[1]) {
+        cachedLocalWindyKey = m[1].trim().replace(/^["']|["']$/g, '');
+        return cachedLocalWindyKey;
+      }
+    }
+  } catch {}
+  cachedLocalWindyKey = '';
+  return '';
+}
+
 function getCurrentAppVersion(): string {
   try {
     const candidates = [
@@ -1758,10 +1783,15 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
       alertCaRes,
       wsdotRes,
       austinRes,
+      fl511Res,
+      nvRes,
+      gaRes,
       calgaryRes,
+      driveBcRes,
       tflRes,
       madridRes,
       spainRes,
+      icelandRes,
       finlandRes,
       singaporeRes,
       hkRes,
@@ -1778,7 +1808,19 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
         {},
         7000,
       ).catch(() => null),
+      fetchWithTimeout('https://fl511.com/map/mapIcons/Cameras', { headers: { 'User-Agent': 'Ojo-F3nix/1.7' } }, 8500).catch(
+        () => null,
+      ),
+      fetchWithTimeout(
+        'https://www.nvroads.com/map/mapIcons/Cameras',
+        { headers: { 'User-Agent': 'Ojo-F3nix/1.7' } },
+        8000,
+      ).catch(() => null),
+      fetchWithTimeout('https://511ga.org/map/mapIcons/Cameras', { headers: { 'User-Agent': 'Ojo-F3nix/1.7' } }, 8000).catch(
+        () => null,
+      ),
       fetchWithTimeout('https://data.calgary.ca/resource/k7p9-kppz.json?%24limit=16', {}, 7500).catch(() => null),
+      fetchWithTimeout('https://www.drivebc.ca/api/webcams/', {}, 8500).catch(() => null),
       fetchWithTimeout('https://api.tfl.gov.uk/Place/Type/JamCam', {}, 8500).catch(() => null),
       fetchWithTimeout('https://informo.madrid.es/informo/tmadrid/CCTV.kml', {}, 8500).catch(() => null),
       fetchWithTimeout(
@@ -1786,6 +1828,7 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
         {},
         9500,
       ).catch(() => null),
+      fetchWithTimeout('https://gagnaveita.vegagerdin.is/api/vefmyndavelar2014_1', {}, 8000).catch(() => null),
       fetchWithTimeout('https://tie.digitraffic.fi/api/weathercam/v1/stations', {}, 8500).catch(() => null),
       fetchWithTimeout('https://api.data.gov.sg/v1/transport/traffic-images', {}, 8500).catch(() => null),
       fetchWithTimeout(
@@ -2367,8 +2410,221 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
       }
     }
 
-    const payload = { cameras, source: 'global-gov-cctv-live' };
-    setCached('feed:cameras', payload, 5 * 60 * 1000);
+    // 10. EE. UU. — Florida (Miami/Orlando/Tampa), Nevada (Las Vegas) y Georgia (Atlanta) — 511 Oficiales
+    const parse511Cams = async (
+      resObj: Response | null,
+      prefix: string,
+      baseUrl: string,
+      cityLabel: string,
+      networkLabel: string,
+      maxCams: number,
+    ) => {
+      if (!resObj || !resObj.ok) return;
+      try {
+        const j = (await resObj.json()) as {
+          item2?: Array<{ itemId?: string; location?: [number, number]; title?: string }>;
+        };
+        const valid = (j.item2 ?? []).filter(
+          (x) =>
+            x.itemId &&
+            Array.isArray(x.location) &&
+            Number.isFinite(Number(x.location[0])) &&
+            Number.isFinite(Number(x.location[1])),
+        );
+        sampleSpread(valid, maxCams).forEach((x, idx) => {
+          const lat = Number(x.location![0]);
+          const lon = Number(x.location![1]);
+          cameras.push({
+            id: `${prefix}-${x.itemId}`,
+            name: `${cityLabel} CCTV · ${x.title?.trim() || `Cam #${x.itemId}`}`,
+            city: cityLabel,
+            country: 'EE. UU.',
+            category: 'traffic',
+            stream_type: 'snapshot',
+            stream_url: `${baseUrl}/map/Cctv/${x.itemId}`,
+            source_network: networkLabel,
+            lat,
+            lon,
+            altitude_m: 18,
+            heading_deg: (idx * 55) % 360,
+            fov_deg: 62,
+            range_m: 850,
+            is_public: true,
+            ai_enabled: false,
+            description: `Cámara vial oficial en vivo de ${networkLabel} (${cityLabel}).`,
+          });
+        });
+      } catch {
+        // Ignore
+      }
+    };
+
+    await Promise.all([
+      parse511Cams(fl511Res, 'us-fl', 'https://fl511.com', 'Miami / Florida', 'Florida FL511 DOT', 14),
+      parse511Cams(nvRes, 'us-nv', 'https://www.nvroads.com', 'Las Vegas / Nevada', 'Nevada DOT 511', 10),
+      parse511Cams(gaRes, 'us-ga', 'https://511ga.org', 'Atlanta / Georgia', 'Georgia 511GA DOT', 10),
+    ]);
+
+    // 11. CANADÁ — Vancouver & British Columbia (DriveBC Oficial)
+    if (driveBcRes && driveBcRes.ok) {
+      try {
+        const list = (await driveBcRes.json()) as Array<{
+          id?: number;
+          name?: string;
+          caption?: string;
+          region_name?: string;
+          is_on?: boolean;
+          location?: { coordinates?: [number, number] };
+          links?: { imageDisplay?: string };
+        }>;
+        const validBc = (Array.isArray(list) ? list : []).filter(
+          (c) => c.is_on !== false && c.links?.imageDisplay && Array.isArray(c.location?.coordinates),
+        );
+        sampleSpread(validBc, 14).forEach((c, idx) => {
+          const [lon, lat] = c.location!.coordinates!;
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+          const relImg = c.links!.imageDisplay!;
+          const imgUrl = relImg.startsWith('http') ? relImg : `https://www.drivebc.ca${relImg.split('?')[0]}`;
+          cameras.push({
+            id: `ca-bc-${c.id || idx}`,
+            name: `Vancouver BC · ${c.name || `Cam #${idx + 1}`}`,
+            city: c.region_name || 'Vancouver, BC',
+            country: 'Canadá',
+            category: 'traffic',
+            stream_type: 'snapshot',
+            stream_url: imgUrl,
+            source_network: 'DriveBC (Gobierno de Canadá)',
+            lat: Number(lat),
+            lon: Number(lon),
+            altitude_m: 24,
+            heading_deg: (idx * 50) % 360,
+            fov_deg: 64,
+            range_m: 1100,
+            is_public: true,
+            ai_enabled: false,
+            description: c.caption || `Cámara oficial en vivo de Columbia Británica (${c.region_name || 'Vancouver'}).`,
+          });
+        });
+      } catch {
+        // Ignore
+      }
+    }
+
+    // 12. ISLANDIA — Vegagerðin (Reikiavik, Volcanes, Glaciares y Rutas Árticas)
+    if (icelandRes && icelandRes.ok) {
+      try {
+        const list = (await icelandRes.json()) as Array<{
+          Maelist_nr?: number;
+          Myndavel?: string;
+          Skyring?: string;
+          Slod?: string;
+          Breidd?: number;
+          Lengd?: number;
+        }>;
+        const validIs = (Array.isArray(list) ? list : []).filter(
+          (c) => c.Slod && typeof c.Breidd === 'number' && typeof c.Lengd === 'number',
+        );
+        sampleSpread(validIs, 12).forEach((c, idx) => {
+          cameras.push({
+            id: `is-veg-${c.Maelist_nr || idx}`,
+            name: `Islandia · ${c.Myndavel || `Cámara #${idx + 1}`}`,
+            city: c.Myndavel || 'Reikiavik',
+            country: 'Islandia',
+            category: 'nature',
+            stream_type: 'snapshot',
+            stream_url: c.Slod!,
+            source_network: 'Vegagerðin Islandia (Oficial)',
+            lat: c.Breidd!,
+            lon: c.Lengd!,
+            altitude_m: 35,
+            heading_deg: (idx * 65) % 360,
+            fov_deg: 68,
+            range_m: 1600,
+            is_public: true,
+            ai_enabled: false,
+            description: c.Skyring || 'Cámara oficial en tiempo real de rutas y paisajes de Islandia.',
+          });
+        });
+      } catch {
+        // Ignore
+      }
+    }
+
+    // 13. RED MUNDIAL WINDY WEBCAMS v3 (Argentina, LatAm, Europa, Japón, Australia, Dubái, Sudáfrica)
+    // Usa la variable secreta del servidor WINDY_WEBCAMS_API_KEY (nunca expuesta al navegador ni a GitHub)
+    const serverWindyKey = getServerWindyKey();
+    if (serverWindyKey) {
+      const windyBatches: Array<{ countries: string; limit: number }> = [
+        { countries: 'AR,UY', limit: 16 },
+        { countries: 'BR,CL,MX,CO,PE', limit: 22 },
+        { countries: 'FR,IT,NL,PT', limit: 20 },
+        { countries: 'CH,DE,AT', limit: 16 },
+        { countries: 'JP,AU,NZ,KR,AE,ZA', limit: 22 },
+      ];
+      const windyResults = await Promise.all(
+        windyBatches.map(async (b) => {
+          try {
+            const wr = await fetchWithTimeout(
+              `https://api.windy.com/webcams/api/v3/webcams?countries=${b.countries}&limit=${b.limit}&include=location,images,player&lang=es`,
+              { headers: { 'x-windy-api-key': serverWindyKey } },
+              7000,
+            );
+            if (!wr.ok) return [];
+            const wj = (await wr.json()) as {
+              webcams?: Array<{
+                webcamId?: number;
+                title?: string;
+                status?: string;
+                location?: { city?: string; country?: string; latitude?: number; longitude?: number };
+                images?: { current?: { preview?: string } };
+                player?: { live?: string; day?: string };
+              }>;
+            };
+            return wj.webcams ?? [];
+          } catch {
+            return [];
+          }
+        }),
+      );
+      const seenWindy = new Set<number>();
+      windyResults.flat().forEach((w, idx) => {
+        if (!w || w.status === 'inactive') return;
+        const idNum = w.webcamId || idx;
+        if (seenWindy.has(idNum)) return;
+        seenWindy.add(idNum);
+        const lat = w.location?.latitude;
+        const lon = w.location?.longitude;
+        if (typeof lat !== 'number' || typeof lon !== 'number') return;
+        const liveEmbed = w.player?.live || w.player?.day;
+        const preview = w.images?.current?.preview;
+        if (!liveEmbed && !preview) return;
+        const city = w.location?.city || 'Ciudad';
+        const country = translateCountryFragment(w.location?.country || 'Mundo');
+        cameras.push({
+          id: `windy-g-${idNum}`,
+          name: `${city} · ${w.title || 'Webcam en vivo'}`,
+          city,
+          country,
+          category: 'public',
+          stream_type: liveEmbed ? 'iframe' : 'snapshot',
+          stream_url: liveEmbed || preview!,
+          poster_url: preview,
+          source_network: 'Windy Webcams Global (En Vivo)',
+          lat,
+          lon,
+          altitude_m: 30,
+          heading_deg: (idx * 55) % 360,
+          fov_deg: 68,
+          range_m: 1200,
+          is_public: true,
+          ai_enabled: false,
+          description: `Cámara urbana/paisaje en vivo de ${city}, ${country} (Windy Webcams v3).`,
+        });
+      });
+    }
+
+    const payload = { cameras, source: 'global-gov-windy-cctv-live', windyServerReady: Boolean(serverWindyKey) };
+    setCached('feed:cameras', payload, 8 * 60 * 1000);
     return sendJson(res, 200, payload);
   }
 
@@ -3000,7 +3256,7 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
   }
 
   if (feed === 'windy-cameras') {
-    const windyKey = String(req?.headers['x-windy-key'] ?? url.searchParams.get('key') ?? '').trim();
+    const windyKey = String(req?.headers['x-windy-key'] ?? url.searchParams.get('key') ?? getServerWindyKey()).trim();
     if (!windyKey) {
       return sendJson(res, 400, { error: 'Ingresá tu Windy Webcams API Key gratuita en Config.' });
     }
@@ -3009,7 +3265,7 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
     const radius = Math.min(250, Math.max(25, Number(url.searchParams.get('radius') ?? '250')));
     try {
       const r = await fetchWithTimeout(
-        `https://api.windy.com/webcams/api/v3/webcams?nearby=${lat.toFixed(3)},${lon.toFixed(3)},${radius}&include=location,images,player&limit=25`,
+        `https://api.windy.com/webcams/api/v3/webcams?nearby=${lat.toFixed(3)},${lon.toFixed(3)},${radius}&include=location,images,player&limit=30&lang=es`,
         { headers: { 'x-windy-api-key': windyKey } },
         8000,
       );
@@ -3816,7 +4072,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
   }
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, apikey');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, apikey, x-windy-key');
   if (req.method === 'OPTIONS') {
     res.statusCode = 204;
     res.end();

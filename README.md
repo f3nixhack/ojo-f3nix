@@ -30,7 +30,7 @@
 
 ### Opción A — Instalador / Portable para Windows (`.exe`) *(Recomendado — no requiere Node.js)*
 1. Entrá a la sección **[Releases](../../releases)** de este repositorio.
-2. Descargá **`Ojo-F3nix-Setup-1.6.1.exe`** (instalador clásico) o **`Ojo-F3nix-Portable-1.6.1.exe`** (sin instalar).
+2. Descargá **`Ojo-F3nix-Setup-1.7.0.exe`** (instalador clásico) o **`Ojo-F3nix-Portable-1.7.0.exe`** (sin instalar).
 3. Hacé doble clic y listo. *(Si Windows SmartScreen muestra aviso por ser software independiente sin firma paga, hacé clic en **Más información → Ejecutar de todas formas**).*
 
 ### Opción B — Desde el código fuente con 1 clic (Windows / Mac / Linux)
@@ -63,7 +63,7 @@ npm run start
 - **Cables Submarinos + Estaciones de Amarre & IXPs** (TeleGeography, incluyendo Las Toninas y CABASE), **Cortes BGP (Georgia Tech IODA)** y **Noticias de Ciberseguridad y Mundo en español** (INCIBE-CERT, Segu-Info, Hispasec, ESET, BBC Mundo, El País, France 24).
 
 ### Cámaras en Vivo, IA Edge & Visión Táctica
-- **+160 cámaras urbanas y viales públicas reales en vivo** con **conos de visión 3D** y **buscador instantáneo por ciudad/país** (Ayuntamiento de Madrid, DGT España, Londres TfL MP4, Los Ángeles/San Francisco/San Diego Caltrans HLS, Seattle WSDOT, Austin DOT, Calgary Canadá, Finlandia Digitraffic, Singapur 1080p, Hong Kong, Argentina y NASA ISS) + **Muro de Cámaras (Ops Wall)** y soporte para tus propias cámaras CCTV vía **MediaMTX / go2rtc (WebRTC/HLS)**.
+- **+300 cámaras urbanas y de paisajes reales en vivo en +25 países** con **conos de visión 3D**, **buscador instantáneo por ciudad/país** y botón **Cargar +Cámaras Aquí (Red Windy Global)** (Argentina, Brasil, Chile, Uruguay, México, Colombia, Miami, Las Vegas, Atlanta, Los Ángeles/San Francisco/San Diego HLS, Seattle, Austin, Vancouver, Calgary, Madrid, España DGT, Londres MP4, Francia, Italia, Suiza, Alemania, Islandia, Finlandia, Japón, Singapur 1080p, Hong Kong, Australia, Nueva Zelanda y NASA ISS).
 - **IA Edge en tu navegador (`TensorFlow.js COCO-SSD`)** para conteo de autos y personas con gráfico en vivo.
 - **Filtros tácticos GLSL en tiempo real:** Normal, Visión Nocturna (`Noct`), Térmico FLIR (`Térm`) y Radar (`Rad`).
 

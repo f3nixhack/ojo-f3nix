@@ -384,12 +384,16 @@ export async function fetchSubdomainMap(domain: string): Promise<{
 export async function fetchWindyCameras(
   lat: number,
   lon: number,
-  windyApiKey: string,
+  windyApiKey = '',
   radius = 250,
 ): Promise<CameraFeed[]> {
+  const headers: HeadersInit = {};
+  if (windyApiKey.trim()) {
+    headers['x-windy-key'] = windyApiKey.trim();
+  }
   const res = await fetch(
     `/api/feeds/windy-cameras?lat=${lat.toFixed(3)}&lon=${lon.toFixed(3)}&radius=${radius}`,
-    { headers: { 'x-windy-key': windyApiKey } },
+    { headers },
   );
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Error consultando Windy Webcams API');
