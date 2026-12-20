@@ -1714,102 +1714,184 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
       return 0;
     };
 
-    const [laRes, alertCaRes, wsdotRes, austinRes, tflRes, spainRes, finlandRes, singaporeRes, hkRes] =
-      await Promise.all([
-        fetchWithTimeout('https://cwwp2.dot.ca.gov/data/d7/cctv/cctvStatusD07.json', {}, 8500).catch(() => null),
-        fetchWithTimeout(
-          'https://cameras.alertcalifornia.org/public-camera-data/all_cameras-v3.json',
-          {},
-          9000,
-        ).catch(() => null),
-        fetchWithTimeout('https://data.wsdot.wa.gov/travelcenter/Cameras.json', {}, 8500).catch(() => null),
-        fetchWithTimeout(
-          'https://data.austintexas.gov/resource/b4k4-adkb.json?$limit=6&camera_status=TURNED_ON',
-          {},
-          7000,
-        ).catch(() => null),
-        fetchWithTimeout('https://api.tfl.gov.uk/Place/Type/JamCam', {}, 8500).catch(() => null),
-        fetchWithTimeout(
-          'https://nap.dgt.es/datex2/v3/dgt/DevicePublication/camaras_datex2_v36.xml',
-          {},
-          9500,
-        ).catch(() => null),
-        fetchWithTimeout('https://tie.digitraffic.fi/api/weathercam/v1/stations', {}, 8500).catch(() => null),
-        fetchWithTimeout('https://api.data.gov.sg/v1/transport/traffic-images', {}, 8500).catch(() => null),
-        fetchWithTimeout(
-          'https://static.data.gov.hk/td/traffic-snapshot-images/code/Traffic_Camera_Locations_En.xml',
-          {},
-          8500,
-        ).catch(() => null),
-      ]);
+    const [
+      laRes,
+      sfRes,
+      sdRes,
+      alertCaRes,
+      wsdotRes,
+      austinRes,
+      calgaryRes,
+      tflRes,
+      madridRes,
+      spainRes,
+      finlandRes,
+      singaporeRes,
+      hkRes,
+    ] = await Promise.all([
+      fetchWithTimeout('https://cwwp2.dot.ca.gov/data/d7/cctv/cctvStatusD07.json', {}, 8500).catch(() => null),
+      fetchWithTimeout('https://cwwp2.dot.ca.gov/data/d4/cctv/cctvStatusD04.json', {}, 8500).catch(() => null),
+      fetchWithTimeout('https://cwwp2.dot.ca.gov/data/d11/cctv/cctvStatusD11.json', {}, 8500).catch(() => null),
+      fetchWithTimeout('https://cameras.alertcalifornia.org/public-camera-data/all_cameras-v3.json', {}, 9000).catch(
+        () => null,
+      ),
+      fetchWithTimeout('https://data.wsdot.wa.gov/travelcenter/Cameras.json', {}, 8500).catch(() => null),
+      fetchWithTimeout(
+        'https://data.austintexas.gov/resource/b4k4-adkb.json?%24limit=14&camera_status=TURNED_ON',
+        {},
+        7000,
+      ).catch(() => null),
+      fetchWithTimeout('https://data.calgary.ca/resource/k7p9-kppz.json?%24limit=16', {}, 7500).catch(() => null),
+      fetchWithTimeout('https://api.tfl.gov.uk/Place/Type/JamCam', {}, 8500).catch(() => null),
+      fetchWithTimeout('https://informo.madrid.es/informo/tmadrid/CCTV.kml', {}, 8500).catch(() => null),
+      fetchWithTimeout(
+        'https://nap.dgt.es/datex2/v3/dgt/DevicePublication/camaras_datex2_v36.xml',
+        {},
+        9500,
+      ).catch(() => null),
+      fetchWithTimeout('https://tie.digitraffic.fi/api/weathercam/v1/stations', {}, 8500).catch(() => null),
+      fetchWithTimeout('https://api.data.gov.sg/v1/transport/traffic-images', {}, 8500).catch(() => null),
+      fetchWithTimeout(
+        'https://static.data.gov.hk/td/traffic-snapshot-images/code/Traffic_Camera_Locations_En.xml',
+        {},
+        8500,
+      ).catch(() => null),
+    ]);
 
     const cameras: Array<Record<string, unknown>> = [];
 
-    // 1. USA — Caltrans Los Angeles (D7): Video HLS 720p en vivo (verificando que esté online y con CORS)
-    if (laRes && laRes.ok) {
+    // Helper para muestrear espaciado a lo largo de toda la ciudad/país (evita que queden todas juntas en 1 cuadra)
+    const sampleSpread = <T,>(arr: T[], maxCount: number): T[] => {
+      if (arr.length <= maxCount) return arr;
+      const step = arr.length / maxCount;
+      const out: T[] = [];
+      for (let i = 0; i < maxCount; i++) {
+        out.push(arr[Math.floor(i * step)]);
+      }
+      return out;
+    };
+
+    // Helper Caltrans multi-distrito (Los Angeles D7, San Francisco D4, San Diego D11)
+    type CaltransItem = {
+      cctv?: {
+        index?: string;
+        inService?: string;
+        location?: { locationName?: string; nearbyPlace?: string; latitude?: string; longitude?: string; direction?: string };
+        imageData?: { streamingVideoURL?: string; static?: { currentImageURL?: string } };
+      };
+    };
+    const parseCaltrans = async (
+      resObj: Response | null,
+      prefix: string,
+      cityLabel: string,
+      networkLabel: string,
+      maxCams: number,
+      probeHls: boolean,
+    ) => {
+      if (!resObj || !resObj.ok) return;
       try {
-        const j = (await laRes.json()) as {
-          data?: Array<{
-            cctv?: {
-              index?: string;
-              inService?: string;
-              location?: { locationName?: string; latitude?: string; longitude?: string; direction?: string };
-              imageData?: { streamingVideoURL?: string; static?: { currentImageURL?: string } };
-            };
-          }>;
-        };
-        const candidates = (j.data ?? [])
+        const j = (await resObj.json()) as { data?: CaltransItem[] };
+        const raw = (j.data ?? [])
           .map((x) => x.cctv)
           .filter(
             (c): c is NonNullable<typeof c> =>
-              Boolean(c && c.inService === 'true' && c.imageData?.streamingVideoURL?.includes('.m3u8')),
-          )
-          .slice(0, 14);
-        const liveChecked = await Promise.all(
-          candidates.map(async (c) => {
-            try {
-              const probe = await fetchWithTimeout(c.imageData!.streamingVideoURL!, { method: 'HEAD' }, 2500);
-              return probe.ok && Boolean(probe.headers.get('access-control-allow-origin')) ? c : null;
-            } catch {
-              return null;
-            }
-          }),
-        );
-        liveChecked
-          .filter((c): c is NonNullable<typeof c> => Boolean(c))
-          .slice(0, 8)
-          .forEach((c, idx) => {
-            const lat = Number(c.location?.latitude);
-            const lon = Number(c.location?.longitude);
-            if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
-            cameras.push({
-              id: `dot-la-${c.index || idx}`,
-              name: `LA CCTV · ${c.location?.locationName || `Autopista #${idx + 1}`}`,
-              city: 'Los Angeles, CA',
-              country: 'USA',
-              category: 'traffic',
-              stream_type: 'hls',
-              stream_url: c.imageData!.streamingVideoURL!,
-              poster_url: c.imageData?.static?.currentImageURL || undefined,
-              source_network: 'Caltrans D7 (HLS 720p Oficial)',
-              lat,
-              lon,
-              altitude_m: 22,
-              heading_deg: dirToHeading(c.location?.direction),
-              fov_deg: 62,
-              range_m: 950,
-              is_public: true,
-              ai_enabled: true,
-              description:
-                'Cámara oficial de autopista en vivo (720p HLS con CORS) de Caltrans Los Angeles. Compatible con IA Edge.',
+              Boolean(
+                c &&
+                  c.inService === 'true' &&
+                  (c.imageData?.streamingVideoURL?.includes('.m3u8') || c.imageData?.static?.currentImageURL),
+              ),
+          );
+        let picked = sampleSpread(raw, probeHls ? maxCams + 8 : maxCams);
+        if (probeHls) {
+          const checked = await Promise.all(
+            picked.map(async (c) => {
+              const hlsUrl = c.imageData?.streamingVideoURL;
+              if (hlsUrl && hlsUrl.includes('.m3u8')) {
+                try {
+                  const probe = await fetchWithTimeout(hlsUrl, { method: 'HEAD' }, 2200);
+                  if (probe.ok && Boolean(probe.headers.get('access-control-allow-origin'))) return { c, useHls: true };
+                } catch {}
+              }
+              return c.imageData?.static?.currentImageURL ? { c, useHls: false } : null;
+            }),
+          );
+          checked
+            .filter((x): x is { c: NonNullable<CaltransItem['cctv']>; useHls: boolean } => Boolean(x))
+            .slice(0, maxCams)
+            .forEach(({ c, useHls }, idx) => {
+              const lat = Number(c.location?.latitude);
+              const lon = Number(c.location?.longitude);
+              if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+              const locName = c.location?.locationName || `Autopista #${idx + 1}`;
+              const place = c.location?.nearbyPlace || cityLabel;
+              cameras.push({
+                id: `${prefix}-${c.index || idx}`,
+                name: `${cityLabel.split(',')[0]} CCTV · ${locName}`,
+                city: `${place}, CA`,
+                country: 'EE. UU.',
+                category: 'traffic',
+                stream_type: useHls ? 'hls' : 'snapshot',
+                stream_url: useHls ? c.imageData!.streamingVideoURL! : c.imageData!.static!.currentImageURL!,
+                poster_url: c.imageData?.static?.currentImageURL || undefined,
+                source_network: networkLabel,
+                lat,
+                lon,
+                altitude_m: 22,
+                heading_deg: dirToHeading(c.location?.direction),
+                fov_deg: 62,
+                range_m: 950,
+                is_public: true,
+                ai_enabled: useHls,
+                description: useHls
+                  ? `Cámara oficial en vivo (720p HLS con CORS) de ${networkLabel}. Compatible con IA Edge.`
+                  : `Cámara vial oficial en vivo de ${networkLabel} (${place}).`,
+              });
             });
+          return;
+        }
+        picked.slice(0, maxCams).forEach((c, idx) => {
+          const lat = Number(c.location?.latitude);
+          const lon = Number(c.location?.longitude);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+          const imgUrl = c.imageData?.static?.currentImageURL;
+          const hlsUrl = c.imageData?.streamingVideoURL;
+          const useHls = Boolean(hlsUrl && hlsUrl.includes('.m3u8'));
+          const locName = c.location?.locationName || `Autopista #${idx + 1}`;
+          const place = c.location?.nearbyPlace || cityLabel;
+          cameras.push({
+            id: `${prefix}-${c.index || idx}`,
+            name: `${cityLabel.split(',')[0]} CCTV · ${locName}`,
+            city: `${place}, CA`,
+            country: 'EE. UU.',
+            category: 'traffic',
+            stream_type: useHls ? 'hls' : 'snapshot',
+            stream_url: useHls ? hlsUrl! : imgUrl!,
+            poster_url: imgUrl || undefined,
+            source_network: networkLabel,
+            lat,
+            lon,
+            altitude_m: 22,
+            heading_deg: dirToHeading(c.location?.direction),
+            fov_deg: 62,
+            range_m: 950,
+            is_public: true,
+            ai_enabled: useHls,
+            description: `Cámara urbana y vial oficial en vivo de ${networkLabel} (${place}).`,
           });
+        });
       } catch {
         // Ignore
       }
-    }
+    };
 
-    // 2. USA — AlertCalifornia: Cámaras PTZ de vigilancia de montaña e incendios con azimut y FOV reales
+    // 1. EE. UU. — Caltrans Los Angeles (D7), San Francisco Bay Area (D4) y San Diego (D11)
+    await Promise.all([
+      parseCaltrans(laRes, 'dot-la', 'Los Ángeles', 'Caltrans D7 (HLS 720p Oficial)', 12, true),
+      parseCaltrans(sfRes, 'dot-sf', 'San Francisco', 'Caltrans D4 Bay Area (Oficial)', 12, false),
+      parseCaltrans(sdRes, 'dot-sd', 'San Diego', 'Caltrans D11 San Diego (Oficial)', 10, false),
+    ]);
+
+    // 2. EE. UU. — AlertCalifornia: Cámaras PTZ de vigilancia de montaña e incendios con azimut y FOV reales
     if (alertCaRes && alertCaRes.ok) {
       try {
         const j = (await alertCaRes.json()) as {
@@ -1825,40 +1907,40 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
             };
           }>;
         };
-        (j.features ?? [])
-          .filter((f) => Array.isArray(f.geometry?.coordinates) && f.properties?.stream_ids?.[0])
-          .slice(0, 6)
-          .forEach((f, idx) => {
-            const [lon, lat, alt] = f.geometry!.coordinates!;
-            const rawSid = f.properties!.stream_ids![0];
-            const cleanSid = rawSid.replace(/^axis-/i, '');
-            const url = `https://cameras.alertcalifornia.org/public-camera-data/Axis-${cleanSid}/latest-frame.jpg`;
-            cameras.push({
-              id: `alertca-${f.properties?.id || idx}`,
-              name: `AlertCA PTZ · ${f.properties?.name || `Lookout #${idx + 1}`}`,
-              city: `${f.properties?.county || 'California'}, CA`,
-              country: 'USA',
-              category: 'nature',
-              stream_type: 'snapshot',
-              stream_url: url,
-              source_network: 'AlertCalifornia (UC San Diego / CalFire)',
-              lat: Number(lat),
-              lon: Number(lon),
-              altitude_m: Number(alt ?? 400),
-              heading_deg: Math.round(Number(f.properties?.az_current ?? 150)) % 360,
-              fov_deg: Math.round(Number(f.properties?.fov ?? 60)),
-              range_m: 3500,
-              is_public: true,
-              ai_enabled: false,
-              description: 'Cámara PTZ oficial de monitoreo de incendios y montañas con azimut y FOV en vivo.',
-            });
+        const validAlert = (j.features ?? []).filter(
+          (f) => Array.isArray(f.geometry?.coordinates) && f.properties?.stream_ids?.[0],
+        );
+        sampleSpread(validAlert, 10).forEach((f, idx) => {
+          const [lon, lat, alt] = f.geometry!.coordinates!;
+          const rawSid = f.properties!.stream_ids![0];
+          const cleanSid = rawSid.replace(/^axis-/i, '');
+          const url = `https://cameras.alertcalifornia.org/public-camera-data/Axis-${cleanSid}/latest-frame.jpg`;
+          cameras.push({
+            id: `alertca-${f.properties?.id || idx}`,
+            name: `AlertCA PTZ · ${f.properties?.name || `Lookout #${idx + 1}`}`,
+            city: `${f.properties?.county || 'California'}, CA`,
+            country: 'EE. UU.',
+            category: 'nature',
+            stream_type: 'snapshot',
+            stream_url: url,
+            source_network: 'AlertCalifornia (UC San Diego / CalFire)',
+            lat: Number(lat),
+            lon: Number(lon),
+            altitude_m: Number(alt ?? 400),
+            heading_deg: Math.round(Number(f.properties?.az_current ?? 150)) % 360,
+            fov_deg: Math.round(Number(f.properties?.fov ?? 60)),
+            range_m: 3500,
+            is_public: true,
+            ai_enabled: false,
+            description: 'Cámara PTZ oficial de monitoreo de incendios y montañas con azimut y FOV en vivo.',
           });
+        });
       } catch {
         // Ignore
       }
     }
 
-    // 3. USA — Washington State WSDOT (Seattle / I-5 / Puentes)
+    // 3. EE. UU. — Washington State WSDOT (Seattle / I-5 / Puentes)
     if (wsdotRes && wsdotRes.ok) {
       try {
         const j = (await wsdotRes.json()) as {
@@ -1867,39 +1949,39 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
             geometry?: { x?: number; y?: number };
           }>;
         };
-        (j.features ?? [])
-          .filter((f) => f.attributes?.ImageURL && Number.isFinite(f.geometry?.y) && Number.isFinite(f.geometry?.x))
-          .slice(0, 6)
-          .forEach((f, idx) => {
-            const lat = Number(f.attributes?.Latitude ?? f.geometry?.y);
-            const lon = Number(f.attributes?.Longitude ?? f.geometry?.x);
-            if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90) return;
-            cameras.push({
-              id: `wsdot-${f.attributes?.CameraID || idx}`,
-              name: `Seattle WSDOT · ${f.attributes?.CameraTitle || `Cam #${idx + 1}`}`,
-              city: 'Washington, WA',
-              country: 'USA',
-              category: 'traffic',
-              stream_type: 'snapshot',
-              stream_url: f.attributes!.ImageURL!,
-              source_network: 'WSDOT Traffic CCTV',
-              lat,
-              lon,
-              altitude_m: 20,
-              heading_deg: (idx * 60) % 360,
-              fov_deg: 62,
-              range_m: 850,
-              is_public: true,
-              ai_enabled: false,
-              description: 'Cámara vial oficial del Departamento de Transporte de Washington (WSDOT).',
-            });
+        const validWs = (j.features ?? []).filter(
+          (f) => f.attributes?.ImageURL && Number.isFinite(f.geometry?.y) && Number.isFinite(f.geometry?.x),
+        );
+        sampleSpread(validWs, 12).forEach((f, idx) => {
+          const lat = Number(f.attributes?.Latitude ?? f.geometry?.y);
+          const lon = Number(f.attributes?.Longitude ?? f.geometry?.x);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90) return;
+          cameras.push({
+            id: `wsdot-${f.attributes?.CameraID || idx}`,
+            name: `Seattle WSDOT · ${f.attributes?.CameraTitle || `Cam #${idx + 1}`}`,
+            city: 'Seattle, WA',
+            country: 'EE. UU.',
+            category: 'traffic',
+            stream_type: 'snapshot',
+            stream_url: f.attributes!.ImageURL!,
+            source_network: 'WSDOT Traffic CCTV',
+            lat,
+            lon,
+            altitude_m: 20,
+            heading_deg: (idx * 60) % 360,
+            fov_deg: 62,
+            range_m: 850,
+            is_public: true,
+            ai_enabled: false,
+            description: 'Cámara vial oficial del Departamento de Transporte de Washington (WSDOT).',
           });
+        });
       } catch {
         // Ignore
       }
     }
 
-    // 4. USA — Austin TX DOT
+    // 4. EE. UU. — Austin TX DOT
     if (austinRes && austinRes.ok) {
       try {
         const list = (await austinRes.json()) as Array<{
@@ -1910,14 +1992,14 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
         }>;
         (Array.isArray(list) ? list : [])
           .filter((c) => c.screenshot_address && Array.isArray(c.location?.coordinates))
-          .slice(0, 4)
+          .slice(0, 10)
           .forEach((c, idx) => {
             const [lon, lat] = c.location!.coordinates!;
             cameras.push({
               id: `dot-atx-${c.camera_id || idx}`,
               name: `Austin CCTV · ${c.location_name || `Intersección #${idx + 1}`}`,
               city: 'Austin, TX',
-              country: 'USA',
+              country: 'EE. UU.',
               category: 'traffic',
               stream_type: 'snapshot',
               stream_url: c.screenshot_address!,
@@ -1930,7 +2012,7 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
               range_m: 700,
               is_public: true,
               ai_enabled: false,
-              description: 'Cámara CCTV oficial de tránsito urbano de Austin DOT (actualización cada 3s).',
+              description: 'Cámara CCTV oficial de tránsito urbano de Austin DOT (actualización en vivo).',
             });
           });
       } catch {
@@ -1938,7 +2020,47 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
       }
     }
 
-    // 5. UK — London TfL JamCams: Video MP4 oficial de calles de Londres
+    // 4B. CANADÁ — Calgary Open Data Urban Traffic CCTV
+    if (calgaryRes && calgaryRes.ok) {
+      try {
+        const list = (await calgaryRes.json()) as Array<{
+          camera_url?: { url?: string; description?: string };
+          quadrant?: string;
+          camera_location?: string;
+          point?: { coordinates?: [number, number] };
+        }>;
+        (Array.isArray(list) ? list : [])
+          .filter((c) => c.camera_url?.url && Array.isArray(c.point?.coordinates))
+          .slice(0, 12)
+          .forEach((c, idx) => {
+            const [lon, lat] = c.point!.coordinates!;
+            if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+            cameras.push({
+              id: `ca-calgary-${idx}`,
+              name: `Calgary · ${c.camera_location || c.camera_url?.description || `Cam #${idx + 1}`}`,
+              city: 'Calgary',
+              country: 'Canadá',
+              category: 'traffic',
+              stream_type: 'snapshot',
+              stream_url: c.camera_url!.url!,
+              source_network: 'City of Calgary Traffic CCTV',
+              lat: Number(lat),
+              lon: Number(lon),
+              altitude_m: 18,
+              heading_deg: (idx * 50) % 360,
+              fov_deg: 62,
+              range_m: 800,
+              is_public: true,
+              ai_enabled: false,
+              description: `Cámara urbana oficial de tránsito de Calgary (${c.quadrant || 'Centro'}).`,
+            });
+          });
+      } catch {
+        // Ignore
+      }
+    }
+
+    // 5. REINO UNIDO — London TfL JamCams: Video MP4 oficial de calles de Londres
     if (tflRes && tflRes.ok) {
       try {
         const list = (await tflRes.json()) as Array<{
@@ -1948,50 +2070,92 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
           lon?: number;
           additionalProperties?: Array<{ key?: string; value?: string }>;
         }>;
-        (Array.isArray(list) ? list : [])
-          .filter((p) => {
-            const avail = p.additionalProperties?.find((a) => a.key === 'available')?.value;
-            const vid = p.additionalProperties?.find((a) => a.key === 'videoUrl')?.value;
-            return avail !== 'false' && Boolean(vid) && typeof p.lat === 'number' && typeof p.lon === 'number';
-          })
-          .slice(0, 6)
-          .forEach((p, idx) => {
-            const videoUrl = p.additionalProperties?.find((a) => a.key === 'videoUrl')?.value || '';
-            const imageUrl = p.additionalProperties?.find((a) => a.key === 'imageUrl')?.value || '';
-            cameras.push({
-              id: `dot-tfl-${p.id || idx}`,
-              name: `London JamCam · ${p.commonName || `Cam #${idx + 1}`}`,
-              city: 'Londres',
-              country: 'UK',
-              category: 'traffic',
-              stream_type: 'mp4',
-              stream_url: videoUrl,
-              poster_url: imageUrl || undefined,
-              source_network: 'Transport for London (JamCam MP4)',
-              lat: p.lat!,
-              lon: p.lon!,
-              altitude_m: 18,
-              heading_deg: (idx * 65) % 360,
-              fov_deg: 60,
-              range_m: 750,
-              is_public: true,
-              ai_enabled: false,
-              description: 'Cámara CCTV vial oficial de Transport for London (video MP4 en vivo).',
-            });
+        const validTfl = (Array.isArray(list) ? list : []).filter((p) => {
+          const avail = p.additionalProperties?.find((a) => a.key === 'available')?.value;
+          const vid = p.additionalProperties?.find((a) => a.key === 'videoUrl')?.value;
+          return avail !== 'false' && Boolean(vid) && typeof p.lat === 'number' && typeof p.lon === 'number';
+        });
+        sampleSpread(validTfl, 18).forEach((p, idx) => {
+          const videoUrl = p.additionalProperties?.find((a) => a.key === 'videoUrl')?.value || '';
+          const imageUrl = p.additionalProperties?.find((a) => a.key === 'imageUrl')?.value || '';
+          cameras.push({
+            id: `dot-tfl-${p.id || idx}`,
+            name: `Londres JamCam · ${p.commonName || `Cam #${idx + 1}`}`,
+            city: 'Londres',
+            country: 'Reino Unido',
+            category: 'traffic',
+            stream_type: 'mp4',
+            stream_url: videoUrl,
+            poster_url: imageUrl || undefined,
+            source_network: 'Transport for London (JamCam MP4)',
+            lat: p.lat!,
+            lon: p.lon!,
+            altitude_m: 18,
+            heading_deg: (idx * 65) % 360,
+            fov_deg: 60,
+            range_m: 750,
+            is_public: true,
+            ai_enabled: false,
+            description: 'Cámara CCTV vial oficial de Transport for London (video MP4 en vivo).',
           });
+        });
       } catch {
         // Ignore
       }
     }
 
-    // 6. ESPAÑA — DGT Tráfico Nacional (Madrid, Barcelona, Valencia, Burgos, etc.)
+    // 5B. ESPAÑA — Ayuntamiento de Madrid (Cámaras Urbanas del Centro y Avenidas)
+    if (madridRes && madridRes.ok) {
+      try {
+        const kml = await madridRes.text();
+        const placemarks = kml.split('<Placemark>').slice(1);
+        const parsedMadrid: Array<{ num: string; name: string; img: string; lat: number; lon: number }> = [];
+        for (const pm of placemarks) {
+          const num = pm.match(/<Data name="Numero">\s*<Value>(.*?)<\/Value>/i)?.[1]?.trim() || '';
+          const name = pm.match(/<Data name="Nombre">\s*<Value>(.*?)<\/Value>/i)?.[1]?.trim() || '';
+          const img = pm.match(/https:\/\/informo\.madrid\.es\/cameras\/Camara\d+\.jpg/i)?.[0] || '';
+          const coordM = pm.match(/<coordinates>\s*([\d.-]+),([\d.-]+)/);
+          if (!img || !coordM) continue;
+          const lon = Number(coordM[1]);
+          const lat = Number(coordM[2]);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          parsedMadrid.push({ num: num || String(parsedMadrid.length + 1), name: name || `Cámara ${num}`, img, lat, lon });
+        }
+        sampleSpread(parsedMadrid, 18).forEach((m, idx) => {
+          cameras.push({
+            id: `es-madrid-${m.num}`,
+            name: `Madrid Centro · ${m.name}`,
+            city: 'Madrid',
+            country: 'España',
+            category: 'traffic',
+            stream_type: 'snapshot',
+            stream_url: m.img,
+            source_network: 'Ayuntamiento de Madrid (CCTV Urbano)',
+            lat: m.lat,
+            lon: m.lon,
+            altitude_m: 18,
+            heading_deg: (idx * 45) % 360,
+            fov_deg: 62,
+            range_m: 700,
+            is_public: true,
+            ai_enabled: false,
+            description: `Cámara urbana oficial en vivo del Ayuntamiento de Madrid (${m.name}).`,
+          });
+        });
+      } catch {
+        // Ignore
+      }
+    }
+
+    // 6. ESPAÑA — DGT Tráfico Nacional (repartidas por provincias: Barcelona, Valencia, Sevilla, Málaga, Bilbao, etc.)
     if (spainRes && spainRes.ok) {
       try {
         const xml = await spainRes.text();
         const blocks = xml.split('<ns2:device ').slice(1);
+        const byProvCount = new Map<string, number>();
         let added = 0;
         for (const block of blocks) {
-          if (added >= 8) break;
+          if (added >= 18) break;
           const urlMatch = block.match(/<fse:deviceUrl>(https:\/\/etraffic\.dgt\.es\/camarasEtraffic\/\d+\.jpg)<\/fse:deviceUrl>/);
           const latMatch = block.match(/<loc:latitude>([\d.-]+)<\/loc:latitude>/);
           const lonMatch = block.match(/<loc:longitude>([\d.-]+)<\/loc:longitude>/);
@@ -2003,6 +2167,9 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
           const provMatch = block.match(/<lse:province>(.*?)<\/lse:province>/);
           const kmMatch = block.match(/<lse:kilometerPoint>(.*?)<\/lse:kilometerPoint>/);
           const prov = provMatch?.[1] || 'España';
+          const prevC = byProvCount.get(prov) ?? 0;
+          if (prevC >= 2) continue;
+          byProvCount.set(prov, prevC + 1);
           const road = roadMatch?.[1] ? `${roadMatch[1]} km ${kmMatch?.[1] || ''}`.trim() : `DGT #${added + 1}`;
           cameras.push({
             id: `dgt-es-${added}-${lat.toFixed(2)}`,
@@ -2030,7 +2197,7 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
       }
     }
 
-    // 7. FINLANDIA — Digitraffic Road Weather Cams (Europa Nórdica)
+    // 7. FINLANDIA — Digitraffic Road Weather Cams (Helsinki, Tampere, Turku, Oulu, Laponia)
     if (finlandRes && finlandRes.ok) {
       try {
         const j = (await finlandRes.json()) as {
@@ -2040,32 +2207,31 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
             properties?: { id?: string; name?: string };
           }>;
         };
-        (j.features ?? [])
-          .filter((f) => (f.id || f.properties?.id) && Array.isArray(f.geometry?.coordinates))
-          .slice(0, 6)
-          .forEach((f, idx) => {
-            const stId = f.id || f.properties!.id!;
-            const [lon, lat] = f.geometry!.coordinates!;
-            cameras.push({
-              id: `fi-road-${stId}`,
-              name: `Finlandia CCTV · ${f.properties?.name || stId}`,
-              city: 'Finlandia',
-              country: 'Finlandia',
-              category: 'traffic',
-              stream_type: 'snapshot',
-              stream_url: `https://weathercam.digitraffic.fi/${stId}01.jpg`,
-              source_network: 'Fintraffic Digitraffic CCTV',
-              lat: Number(lat),
-              lon: Number(lon),
-              altitude_m: 18,
-              heading_deg: (idx * 70) % 360,
-              fov_deg: 65,
-              range_m: 1100,
-              is_public: true,
-              ai_enabled: false,
-              description: 'Cámara vial oficial en tiempo real de Fintraffic (Finlandia).',
-            });
+        const validFi = (j.features ?? []).filter((f) => (f.id || f.properties?.id) && Array.isArray(f.geometry?.coordinates));
+        sampleSpread(validFi, 14).forEach((f, idx) => {
+          const stId = f.id || f.properties!.id!;
+          const [lon, lat] = f.geometry!.coordinates!;
+          const cleanName = (f.properties?.name || stId).replace(/_/g, ' ');
+          cameras.push({
+            id: `fi-road-${stId}`,
+            name: `Finlandia CCTV · ${cleanName}`,
+            city: lat < 60.5 ? 'Helsinki' : lat < 62 ? 'Tampere / Turku' : lat < 65.5 ? 'Oulu' : 'Laponia',
+            country: 'Finlandia',
+            category: 'traffic',
+            stream_type: 'snapshot',
+            stream_url: `https://weathercam.digitraffic.fi/${stId}01.jpg`,
+            source_network: 'Fintraffic Digitraffic CCTV',
+            lat: Number(lat),
+            lon: Number(lon),
+            altitude_m: 18,
+            heading_deg: (idx * 70) % 360,
+            fov_deg: 65,
+            range_m: 1100,
+            is_public: true,
+            ai_enabled: false,
+            description: 'Cámara vial oficial en tiempo real de Fintraffic (Finlandia).',
           });
+        });
       } catch {
         // Ignore
       }
@@ -2083,43 +2249,42 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
             }>;
           }>;
         };
-        (j.items?.[0]?.cameras ?? [])
-          .filter((c) => c.image && typeof c.location?.latitude === 'number' && typeof c.location?.longitude === 'number')
-          .slice(0, 6)
-          .forEach((c, idx) => {
-            cameras.push({
-              id: `sg-lta-${c.camera_id || idx}`,
-              name: `Singapur LTA · Expressway #${c.camera_id || idx + 1}`,
-              city: 'Singapur',
-              country: 'Singapur',
-              category: 'traffic',
-              stream_type: 'snapshot',
-              stream_url: c.image!,
-              source_network: 'Singapore LTA (1080p Oficial)',
-              lat: c.location!.latitude!,
-              lon: c.location!.longitude!,
-              altitude_m: 22,
-              heading_deg: (idx * 60) % 360,
-              fov_deg: 64,
-              range_m: 850,
-              is_public: true,
-              ai_enabled: false,
-              description: 'Cámara Full HD (1920x1080) oficial de autopistas de Singapur (Land Transport Authority).',
-            });
+        const validSg = (j.items?.[0]?.cameras ?? []).filter(
+          (c) => c.image && typeof c.location?.latitude === 'number' && typeof c.location?.longitude === 'number',
+        );
+        sampleSpread(validSg, 14).forEach((c, idx) => {
+          cameras.push({
+            id: `sg-lta-${c.camera_id || idx}`,
+            name: `Singapur LTA · Expressway #${c.camera_id || idx + 1}`,
+            city: 'Singapur',
+            country: 'Singapur',
+            category: 'traffic',
+            stream_type: 'snapshot',
+            stream_url: c.image!,
+            source_network: 'Singapore LTA (1080p Oficial)',
+            lat: c.location!.latitude!,
+            lon: c.location!.longitude!,
+            altitude_m: 22,
+            heading_deg: (idx * 60) % 360,
+            fov_deg: 64,
+            range_m: 850,
+            is_public: true,
+            ai_enabled: false,
+            description: 'Cámara Full HD (1920x1080) oficial de autopistas de Singapur (Land Transport Authority).',
           });
+        });
       } catch {
         // Ignore
       }
     }
 
-    // 9. HONG KONG — Transport Department Street & Harbour CCTV
+    // 9. HONG KONG — Transport Department Street & Harbour CCTV (repartidas por regiones)
     if (hkRes && hkRes.ok) {
       try {
         const xml = await hkRes.text();
         const blocks = xml.split('<image>').slice(1);
-        let added = 0;
+        const parsedHk: Array<{ key: string; desc: string; reg: string; lat: number; lon: number; url: string }> = [];
         for (const block of blocks) {
-          if (added >= 8) break;
           const keyM = block.match(/<key>(.*?)<\/key>/);
           const descM = block.match(/<description>(.*?)<\/description>/);
           const regM = block.match(/<region>(.*?)<\/region>/);
@@ -2130,27 +2295,36 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
           const lat = Number(latM[1]);
           const lon = Number(lonM[1]);
           if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          parsedHk.push({
+            key: keyM?.[1] || String(parsedHk.length + 1),
+            desc: descM?.[1]?.replace(/\s*\[.*?\]\s*$/, '') || `Cam ${keyM?.[1] || ''}`,
+            reg: regM?.[1] || 'Hong Kong',
+            lat,
+            lon,
+            url: urlM[1],
+          });
+        }
+        sampleSpread(parsedHk, 16).forEach((hk, idx) => {
           cameras.push({
-            id: `hk-td-${keyM?.[1] || added}`,
-            name: `Hong Kong · ${descM?.[1]?.replace(/\s*\[.*?\]\s*$/, '') || `Cam ${keyM?.[1]}`}`,
-            city: regM?.[1] || 'Hong Kong',
+            id: `hk-td-${hk.key}`,
+            name: `Hong Kong · ${hk.desc}`,
+            city: hk.reg,
             country: 'Hong Kong',
             category: 'traffic',
             stream_type: 'snapshot',
-            stream_url: urlM[1],
+            stream_url: hk.url,
             source_network: 'Hong Kong Transport Dept CCTV',
-            lat,
-            lon,
+            lat: hk.lat,
+            lon: hk.lon,
             altitude_m: 20,
-            heading_deg: (added * 45) % 360,
+            heading_deg: (idx * 45) % 360,
             fov_deg: 62,
             range_m: 750,
             is_public: true,
             ai_enabled: false,
-            description: `Cámara vial oficial en vivo de Hong Kong (${regM?.[1] || 'HK'}).`,
+            description: `Cámara vial oficial en vivo de Hong Kong (${hk.reg}).`,
           });
-          added++;
-        }
+        });
       } catch {
         // Ignore
       }

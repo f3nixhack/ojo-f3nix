@@ -72,7 +72,7 @@ export function WelcomeModal({
                 Cámaras del Mundo en Vivo
               </div>
               <p className="text-[11px] text-slate-300 leading-snug">
-                60 cámaras reales en Argentina, playas, Londres, Tokio, Los Ángeles y la NASA ISS en 4K.
+                +160 cámaras urbanas reales en Argentina, Madrid, Londres, San Francisco, Tokio, Singapur y NASA ISS.
               </p>
             </button>
 
@@ -115,7 +115,7 @@ export function WelcomeModal({
               />
               No volver a mostrar al inicio
             </label>
-            <span className="font-mono text-[10px] text-slate-500">v1.5.0 · Stack $0</span>
+            <span className="font-mono text-[10px] text-slate-500">v1.6.0 · Stack $0</span>
           </div>
         </div>
       </div>

@@ -327,9 +327,11 @@ export default function App() {
   const [tvMode, setTvMode] = useState(false);
   const [nowTs, setNowTs] = useState(() => Date.now());
   const [markets, setMarkets] = useState<MarketSnapshot | null>(null);
-  const [camFilter, setCamFilter] = useState<'all' | 'ar' | 'cities' | 'traffic' | 'space'>('all');
+  const [camFilter, setCamFilter] = useState<'all' | 'ar' | 'na' | 'eu' | 'asia' | 'video' | 'space'>('all');
+  const [camSearch, setCamSearch] = useState('');
   const [camZapping, setCamZapping] = useState(false);
   const zapIdxRef = useRef(0);
+  const filteredCamerasRef = useRef<CameraFeed[]>([]);
   const [quakeRegion, setQuakeRegion] = useState<'latam' | 'world'>('latam');
   const [welcomeOpen, setWelcomeOpen] = useState<boolean>(() => {
     try {
@@ -786,16 +788,21 @@ export default function App() {
     });
   }, [flights, militaryFlights]);
 
-  // Modo Zapping Mundial de Cámaras (cambia cada 18s entre cámaras en vivo con cono 3D)
+  // Modo Zapping Mundial de Cámaras (respeta el buscador/filtro activo, o rota cámaras de video en vivo cada 18s)
   useEffect(() => {
     if (!camZapping || cameras.length === 0) return;
-    const curated = cameras.filter(
-      (c) =>
-        c.stream_type === 'mp4' ||
-        c.stream_type === 'hls' ||
-        c.stream_type === 'youtube',
-    );
-    const pool = curated.length > 0 ? curated : cameras;
+    const activeFiltered = filteredCamerasRef.current;
+    const isFiltered = Boolean(camSearch.trim()) || camFilter !== 'all';
+    const basePool = isFiltered && activeFiltered.length > 0 ? activeFiltered : cameras;
+    const curated = isFiltered
+      ? basePool
+      : basePool.filter(
+          (c) =>
+            c.stream_type === 'mp4' ||
+            c.stream_type === 'hls' ||
+            c.stream_type === 'youtube',
+        );
+    const pool = curated.length > 0 ? curated : basePool;
     const visitCam = () => {
       const cam = pool[zapIdxRef.current % pool.length];
       zapIdxRef.current += 1;
@@ -808,7 +815,7 @@ export default function App() {
     visitCam();
     const id = setInterval(visitCam, 18_000);
     return () => clearInterval(id);
-  }, [camZapping, cameras, triggerFlyTo]);
+  }, [camZapping, cameras, camFilter, camSearch, triggerFlyTo]);
 
   // Cargar clima actual + 24 hs + 7 días + ISS + vuelos de cualquier ciudad del mundo
   const handleOpenCityWeather = useCallback(
@@ -924,17 +931,40 @@ export default function App() {
     return [...filtered].sort((a, b) => b.time - a.time).slice(0, 6);
   }, [earthquakes, quakeRegion]);
 
-  // Filtro amigable de cámaras por categoría
+  // Filtro amigable + buscador instantáneo de cámaras por ciudad, país, calle o red
   const filteredCameras = useMemo(() => {
-    if (camFilter === 'all') return cameras;
+    const norm = (s: string) =>
+      s
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+    const q = norm(camSearch.trim());
     return cameras.filter((cam) => {
-      const text = `${cam.name} ${cam.city} ${cam.country} ${cam.description || ''}`.toLowerCase();
-      if (camFilter === 'ar') return /argentina|buenos aires|san bernardo|necochea|playa|beach|mar del plata|bariloche/i.test(text);
-      if (camFilter === 'space') return /iss|nasa|espacio|orbital|space/i.test(text);
-      if (camFilter === 'traffic') return /cctv|jamcam|dgt|dot|autopista|highway|i-|sr-|a-|wsdot|lta|tránsito/i.test(text);
-      return cam.stream_type === 'youtube' || /times square|shibuya|venecia|abbey|obelisco|ciudad/i.test(text);
+      const text = norm(`${cam.name} ${cam.city} ${cam.country} ${cam.source_network || ''} ${cam.description || ''}`);
+      if (q && !text.includes(q)) return false;
+      if (camFilter === 'all') return true;
+      if (camFilter === 'ar') {
+        return /argentina|buenos aires|san bernardo|necochea|playa|mar del plata|bariloche|chile|uruguay|brasil|mexico|colombia|latam/.test(text);
+      }
+      if (camFilter === 'na') {
+        return /ee\. uu\.|usa|los angeles|san francisco|san diego|california|seattle|washington|austin|nueva york|times square|calgary|canada/.test(text);
+      }
+      if (camFilter === 'eu') {
+        return /espana|madrid|barcelona|valencia|sevilla|malaga|bilbao|dgt|londres|reino unido|uk|venecia|italia|finlandia|helsinki|tampere|laponia|europa/.test(text);
+      }
+      if (camFilter === 'asia') {
+        return /tokio|japon|singapur|hong kong|shibuya|kowloon|asia/.test(text);
+      }
+      if (camFilter === 'video') {
+        return cam.stream_type === 'hls' || cam.stream_type === 'mp4' || cam.stream_type === 'youtube';
+      }
+      return /iss|nasa|espacio|orbital|space/.test(text);
     });
-  }, [cameras, camFilter]);
+  }, [cameras, camFilter, camSearch]);
+
+  useEffect(() => {
+    filteredCamerasRef.current = filteredCameras;
+  }, [filteredCameras]);
 
   const dismissWelcome = useCallback((dontShowAgain: boolean) => {
     if (dontShowAgain) {
@@ -2693,14 +2723,59 @@ export default function App() {
                       </button>
                     </div>
 
-                    {/* Filtros amigables */}
+                    {/* Buscador instantáneo por ciudad, país o calle */}
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={camSearch}
+                        onChange={(e) => setCamSearch(e.target.value)}
+                        placeholder="Buscar cámara por ciudad o país (Madrid, Londres...)"
+                        className="w-full bg-slate-950/90 border border-slate-700/90 focus:border-cyan-400 rounded-xl pl-8 pr-7 py-1.5 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none"
+                      />
+                      {camSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setCamSearch('')}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                          title="Limpiar búsqueda"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Accesos rápidos a ciudades con cámaras en vivo */}
+                    {!camSearch && (
+                      <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                        {['Buenos Aires', 'Madrid', 'Londres', 'San Francisco', 'Los Ángeles', 'San Diego', 'Calgary', 'Tokio', 'Singapur', 'Hong Kong'].map(
+                          (cityChip) => (
+                            <button
+                              key={cityChip}
+                              type="button"
+                              onClick={() => {
+                                setCamFilter('all');
+                                setCamSearch(cityChip);
+                              }}
+                              className="px-1.5 py-0.5 rounded bg-slate-900/90 hover:bg-cyan-500/20 border border-slate-800 hover:border-cyan-400/45 text-[9.5px] text-slate-300 hover:text-cyan-200 whitespace-nowrap cursor-pointer"
+                            >
+                              {cityChip}
+                            </button>
+                          ),
+                        )}
+                      </div>
+                    )}
+
+                    {/* Filtros regionales y por formato */}
                     <div className="flex flex-wrap gap-1">
                       {(
                         [
                           ['all', `Todas (${cameras.length})`],
-                          ['ar', '🇦🇷 AR / Playas'],
-                          ['cities', '🌆 Ciudades'],
-                          ['traffic', '🛣️ Tránsito'],
+                          ['ar', '🇦🇷 AR'],
+                          ['na', '🇺🇸 EE.UU./CA'],
+                          ['eu', '🇪🇺 Europa'],
+                          ['asia', '🌏 Asia'],
+                          ['video', '🎬 Video Vivo'],
                           ['space', '🛰️ Espacio'],
                         ] as const
                       ).map(([k, lbl]) => (
@@ -2719,6 +2794,24 @@ export default function App() {
                       ))}
                     </div>
 
+                    <div className="flex items-center justify-between text-[10px] text-slate-400 px-0.5">
+                      <span>
+                        Mostrando <strong className="text-cyan-300">{filteredCameras.length}</strong> cámaras reales
+                      </span>
+                      {(camSearch || camFilter !== 'all') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCamSearch('');
+                            setCamFilter('all');
+                          }}
+                          className="text-cyan-300 hover:underline cursor-pointer"
+                        >
+                          Ver todas
+                        </button>
+                      )}
+                    </div>
+
                     <button
                       onClick={handleLoadWindyHere}
                       className="w-full py-1.5 px-3 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/40 text-cyan-200 font-semibold text-[11px] cursor-pointer"
@@ -2727,12 +2820,21 @@ export default function App() {
                     </button>
                   </div>
 
+                  {filteredCameras.length === 0 && (
+                    <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 text-center text-[11px] text-slate-400">
+                      No hay cámaras que coincidan con &quot;{camSearch}&quot;. Probá otra ciudad o tocá{' '}
+                      <strong className="text-cyan-300">Cargar Webcams Windy</strong>.
+                    </div>
+                  )}
+
                   {filteredCameras.map((cam) => (
                     <button
                       key={cam.id}
                       onClick={() => {
+                        setActiveLayers((p) => ({ ...p, cameras: true }));
                         setSelected({ kind: 'camera', data: cam });
                         setRightTab('inspector');
+                        if (window.innerWidth < 768) setDrawerOpen(false);
                         triggerFlyTo(cam.lat, cam.lon, 8500, -55);
                       }}
                       className="w-full text-left p-2.5 rounded-xl bg-slate-900/75 hover:bg-slate-800/90 border border-slate-800 transition cursor-pointer"
