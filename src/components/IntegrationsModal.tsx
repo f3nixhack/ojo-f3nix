@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowUpCircle, Building2, Cloud, Gift, RefreshCw, Send, Settings, ShieldCheck, Video, X } from 'lucide-react';
+import { ArrowUpCircle, Building2, Cloud, Gift, RefreshCw, Send, Settings, ShieldCheck, X } from 'lucide-react';
 import type { AppUpdateInfo, IntegrationSettings } from '../types/geoeye';
 import { sendTelegramAlert } from '../lib/api';
 import {
@@ -138,26 +138,7 @@ export function IntegrationsModal({
             {tgStatus && <div className="text-[11px] text-cyan-300">{tgStatus}</div>}
           </div>
 
-          {/* 2. Windy Webcams */}
-          <div className="p-3.5 rounded-xl bg-slate-900/75 border border-slate-800 space-y-2">
-            <div className="flex items-center gap-2 font-bold text-cyan-300">
-              <Video className="w-4 h-4" />
-              Windy Webcams API v3 (Gratis — Argentina, LatAm y Mundo)
-            </div>
-            <input
-              type="password"
-              value={draft.windyApiKey}
-              onChange={(e) => setDraft({ ...draft, windyApiKey: e.target.value })}
-              placeholder="Pegá tu Windy Webcams API Key gratuita (api.windy.com)"
-              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 font-mono text-slate-100"
-            />
-            <p className="text-[10px] text-slate-400">
-              Desbloquea el botón <strong>&quot;Cargar Cámaras Windy aquí&quot;</strong> en la pestaña Cámaras para traer
-              miles de webcams fijas en vivo en cualquier región del mapa.
-            </p>
-          </div>
-
-          {/* 3. Cesium Ion 3D Buildings */}
+          {/* 2. Cesium Ion 3D Buildings */}
           <div className="p-3.5 rounded-xl bg-slate-900/75 border border-slate-800 space-y-2">
             <div className="flex items-center gap-2 font-bold text-amber-300">
               <Building2 className="w-4 h-4" />

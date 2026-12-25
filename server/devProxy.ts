@@ -10,31 +10,6 @@ import { resolveCountryCoords, resolvePlaceFromText, translateCountryFragment } 
 const GITHUB_REPO = 'f3nixhack/ojo-f3nix';
 const IS_PUBLIC_CLOUD = Boolean(process.env.VERCEL || process.env.RENDER || process.env.PUBLIC_WEB_MODE === '1');
 
-let cachedLocalWindyKey: string | null = null;
-function getServerWindyKey(): string {
-  const fromEnv = (process.env.WINDY_WEBCAMS_API_KEY || '').trim();
-  if (fromEnv) return fromEnv;
-  if (cachedLocalWindyKey !== null) return cachedLocalWindyKey;
-  try {
-    const candidates = [
-      path.resolve(process.cwd(), '.env.local'),
-      path.resolve(process.cwd(), '.env'),
-      typeof __dirname !== 'undefined' ? path.resolve(__dirname, '..', '.env.local') : '',
-    ].filter(Boolean);
-    for (const p of candidates) {
-      if (!fs.existsSync(p)) continue;
-      const raw = fs.readFileSync(p, 'utf8');
-      const m = raw.match(/^\s*WINDY_WEBCAMS_API_KEY\s*=\s*(.+)\s*$/m);
-      if (m?.[1]) {
-        cachedLocalWindyKey = m[1].trim().replace(/^["']|["']$/g, '');
-        return cachedLocalWindyKey;
-      }
-    }
-  } catch {}
-  cachedLocalWindyKey = '';
-  return '';
-}
-
 function getCurrentAppVersion(): string {
   try {
     const candidates = [
@@ -2550,80 +2525,7 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
       }
     }
 
-    // 13. RED MUNDIAL WINDY WEBCAMS v3 (Argentina, LatAm, Europa, Japón, Australia, Dubái, Sudáfrica)
-    // Usa la variable secreta del servidor WINDY_WEBCAMS_API_KEY (nunca expuesta al navegador ni a GitHub)
-    const serverWindyKey = getServerWindyKey();
-    if (serverWindyKey) {
-      const windyBatches: Array<{ countries: string; limit: number }> = [
-        { countries: 'AR,UY', limit: 16 },
-        { countries: 'BR,CL,MX,CO,PE', limit: 22 },
-        { countries: 'FR,IT,NL,PT', limit: 20 },
-        { countries: 'CH,DE,AT', limit: 16 },
-        { countries: 'JP,AU,NZ,KR,AE,ZA', limit: 22 },
-      ];
-      const windyResults = await Promise.all(
-        windyBatches.map(async (b) => {
-          try {
-            const wr = await fetchWithTimeout(
-              `https://api.windy.com/webcams/api/v3/webcams?countries=${b.countries}&limit=${b.limit}&include=location,images,player&lang=es`,
-              { headers: { 'x-windy-api-key': serverWindyKey } },
-              7000,
-            );
-            if (!wr.ok) return [];
-            const wj = (await wr.json()) as {
-              webcams?: Array<{
-                webcamId?: number;
-                title?: string;
-                status?: string;
-                location?: { city?: string; country?: string; latitude?: number; longitude?: number };
-                images?: { current?: { preview?: string } };
-                player?: { live?: string; day?: string };
-              }>;
-            };
-            return wj.webcams ?? [];
-          } catch {
-            return [];
-          }
-        }),
-      );
-      const seenWindy = new Set<number>();
-      windyResults.flat().forEach((w, idx) => {
-        if (!w || w.status === 'inactive') return;
-        const idNum = w.webcamId || idx;
-        if (seenWindy.has(idNum)) return;
-        seenWindy.add(idNum);
-        const lat = w.location?.latitude;
-        const lon = w.location?.longitude;
-        if (typeof lat !== 'number' || typeof lon !== 'number') return;
-        const liveEmbed = w.player?.live || w.player?.day;
-        const preview = w.images?.current?.preview;
-        if (!liveEmbed && !preview) return;
-        const city = w.location?.city || 'Ciudad';
-        const country = translateCountryFragment(w.location?.country || 'Mundo');
-        cameras.push({
-          id: `windy-g-${idNum}`,
-          name: `${city} · ${w.title || 'Webcam en vivo'}`,
-          city,
-          country,
-          category: 'public',
-          stream_type: liveEmbed ? 'iframe' : 'snapshot',
-          stream_url: liveEmbed || preview!,
-          poster_url: preview,
-          source_network: 'Windy Webcams Global (En Vivo)',
-          lat,
-          lon,
-          altitude_m: 30,
-          heading_deg: (idx * 55) % 360,
-          fov_deg: 68,
-          range_m: 1200,
-          is_public: true,
-          ai_enabled: false,
-          description: `Cámara urbana/paisaje en vivo de ${city}, ${country} (Windy Webcams v3).`,
-        });
-      });
-    }
-
-    const payload = { cameras, source: 'global-gov-windy-cctv-live', windyServerReady: Boolean(serverWindyKey) };
+    const payload = { cameras, source: 'global-gov-cctv-live' };
     setCached('feed:cameras', payload, 8 * 60 * 1000);
     return sendJson(res, 200, payload);
   }
@@ -3256,62 +3158,7 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
   }
 
   if (feed === 'windy-cameras') {
-    const windyKey = String(req?.headers['x-windy-key'] ?? url.searchParams.get('key') ?? getServerWindyKey()).trim();
-    if (!windyKey) {
-      return sendJson(res, 400, { error: 'Ingresá tu Windy Webcams API Key gratuita en Config.' });
-    }
-    const lat = Number(url.searchParams.get('lat') ?? '-34.6037');
-    const lon = Number(url.searchParams.get('lon') ?? '-58.3816');
-    const radius = Math.min(250, Math.max(25, Number(url.searchParams.get('radius') ?? '250')));
-    try {
-      const r = await fetchWithTimeout(
-        `https://api.windy.com/webcams/api/v3/webcams?nearby=${lat.toFixed(3)},${lon.toFixed(3)},${radius}&include=location,images,player&limit=30&lang=es`,
-        { headers: { 'x-windy-api-key': windyKey } },
-        8000,
-      );
-      if (!r.ok) {
-        const errTxt = await r.text().catch(() => '');
-        return sendJson(res, r.status, { error: `Windy API HTTP ${r.status}: ${errTxt.slice(0, 120)}` });
-      }
-      const j = (await r.json()) as {
-        webcams?: Array<{
-          webcamId?: number;
-          title?: string;
-          location?: { city?: string; country?: string; latitude?: number; longitude?: number };
-          images?: { current?: { preview?: string } };
-          player?: { live?: string; day?: string };
-        }>;
-      };
-      const cameras = (j.webcams ?? [])
-        .filter((w) => typeof w.location?.latitude === 'number' && typeof w.location?.longitude === 'number')
-        .map((w, idx) => {
-          const liveEmbed = w.player?.live || w.player?.day;
-          const preview = w.images?.current?.preview;
-          return {
-            id: `windy-${w.webcamId || idx}`,
-            name: `Windy · ${w.title || 'Webcam'}`,
-            city: w.location?.city || 'Local',
-            country: w.location?.country || 'Global',
-            category: 'public',
-            stream_type: liveEmbed ? 'iframe' : 'snapshot',
-            stream_url: liveEmbed || preview || '',
-            poster_url: preview,
-            source_network: 'Windy Webcams v3',
-            lat: w.location!.latitude!,
-            lon: w.location!.longitude!,
-            altitude_m: 30,
-            heading_deg: (idx * 55) % 360,
-            fov_deg: 68,
-            range_m: 1100,
-            is_public: true,
-            description: `Webcam en vivo desde Windy API v3 (${w.location?.city || ''}, ${w.location?.country || ''}).`,
-          };
-        })
-        .filter((c) => Boolean(c.stream_url));
-      return sendJson(res, 200, { cameras, source: 'windy-v3-live' });
-    } catch (e) {
-      return sendJson(res, 502, { error: (e as Error).message });
-    }
+    return sendJson(res, 200, { cameras: [], source: 'disabled' });
   }
 
   if (feed === 'cisa-kev') {

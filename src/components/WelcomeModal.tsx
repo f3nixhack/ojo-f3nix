@@ -72,7 +72,7 @@ export function WelcomeModal({
                 Cámaras del Mundo en Vivo
               </div>
               <p className="text-[11px] text-slate-300 leading-snug">
-                +300 cámaras reales en Argentina, LatAm, EE. UU., Canadá, Europa, Islandia, Japón, Australia y NASA ISS.
+                +220 cámaras en directo dentro de la app: Argentina, Madrid, Londres, Miami, Las Vegas, San Francisco, Vancouver, Islandia, Tokio, Singapur y NASA ISS.
               </p>
             </button>
 
@@ -115,7 +115,7 @@ export function WelcomeModal({
               />
               No volver a mostrar al inicio
             </label>
-            <span className="font-mono text-[10px] text-slate-500">v1.7.0 · Stack $0</span>
+            <span className="font-mono text-[10px] text-slate-500">v1.7.1 · Stack $0</span>
           </div>
         </div>
       </div>

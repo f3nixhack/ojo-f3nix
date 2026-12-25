@@ -104,7 +104,6 @@ import {
   fetchTorNodes,
   fetchTrackedFlightByHex,
   fetchWeatherRadarMeta,
-  fetchWindyCameras,
   fetchWorldWeather,
   searchWorldPlaces,
   sendTelegramAlert,
@@ -622,8 +621,8 @@ export default function App() {
       if (dotCamRes.cameras.length > 0) {
         setCameras((prev) => {
           const ownCams = prev.filter((c) => !c.is_public);
-          const windyCams = prev.filter((c) => c.id.startsWith('windy-'));
-          return [...ownCams, ...windyCams, ...dotCamRes.cameras, ...DEFAULT_PUBLIC_CAMERAS];
+          const directCams = dotCamRes.cameras.filter((c) => !c.id.startsWith('windy-'));
+          return [...ownCams, ...directCams, ...DEFAULT_PUBLIC_CAMERAS];
         });
         setPinnedCameraIds((prev) => {
           if (prev.length > 0) return prev;
@@ -1303,28 +1302,6 @@ export default function App() {
     },
     [showToast, triggerFlyTo],
   );
-
-  // Windy Webcams loader around active area (usa clave del servidor automáticamente si el usuario no puso una propia)
-  const handleLoadWindyHere = useCallback(async () => {
-    showToast(`Buscando webcams Windy en vivo cerca de ${cursorCoords.lat.toFixed(2)}, ${cursorCoords.lon.toFixed(2)}...`, 'info');
-    try {
-      const windyCams = await fetchWindyCameras(cursorCoords.lat, cursorCoords.lon, settings.windyApiKey.trim(), 250);
-      if (windyCams.length === 0) {
-        showToast('No se encontraron webcams Windy en este radio (probá acercarte a otra ciudad o costa).', 'info');
-        return;
-      }
-      setCameras((prev) => {
-        const ids = new Set(windyCams.map((w) => w.id));
-        return [...windyCams, ...prev.filter((c) => !ids.has(c.id))];
-      });
-      setActiveLayers((prev) => ({ ...prev, cameras: true }));
-      showToast(`✅ Se cargaron ${windyCams.length} cámaras Windy en vivo en esta zona`, 'ok');
-    } catch (e) {
-      const msg = (e as Error).message || 'Error consultando Windy';
-      if (/API Key/i.test(msg)) setIntegrationsOpen(true);
-      showToast(msg, 'err');
-    }
-  }, [settings.windyApiKey, cursorCoords.lat, cursorCoords.lon, showToast]);
 
   // Spatial correlation across ALL live layers
   const runCorrelation = useCallback(
@@ -2532,7 +2509,7 @@ export default function App() {
           <button
             onClick={() => setIntegrationsOpen(true)}
             className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold bg-slate-900 border border-slate-700 text-slate-300 hover:border-cyan-400/50 hover:text-white cursor-pointer whitespace-nowrap"
-            title="Configurar Telegram, Windy, Edificios 3D y Supabase"
+            title="Configurar Telegram, Edificios 3D y Supabase"
           >
             <Settings className="w-3.5 h-3.5 text-cyan-400" />
             <span className="hidden xl:inline">Ajustes</span>
@@ -2859,10 +2836,10 @@ export default function App() {
                       )}
                     </div>
 
-                    {/* Accesos rápidos a ciudades y países con cámaras en vivo */}
+                    {/* Accesos rápidos a ciudades con cámaras en directo dentro de la app */}
                     {!camSearch && (
                       <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
-                        {['Argentina', 'Brasil', 'Chile', 'México', 'Madrid', 'Londres', 'Suiza', 'Islandia', 'Miami', 'Las Vegas', 'Vancouver', 'Japón', 'Australia', 'Hong Kong'].map(
+                        {['Buenos Aires', 'Madrid', 'Londres', 'Miami', 'Las Vegas', 'San Francisco', 'Los Ángeles', 'San Diego', 'Vancouver', 'Calgary', 'Islandia', 'Tokio', 'Singapur', 'Hong Kong'].map(
                           (cityChip) => (
                             <button
                               key={cityChip}
@@ -2885,10 +2862,10 @@ export default function App() {
                       {(
                         [
                           ['all', `Todas (${cameras.length})`],
-                          ['ar', '🌎 LatAm'],
+                          ['ar', '🇦🇷 AR'],
                           ['na', '🇺🇸 EE.UU./CA'],
                           ['eu', '🇪🇺 Europa'],
-                          ['asia', '🌏 Asia/Oc.'],
+                          ['asia', '🌏 Asia'],
                           ['video', '🎬 Video Vivo'],
                           ['space', '🛰️ Espacio'],
                         ] as const
@@ -2910,7 +2887,7 @@ export default function App() {
 
                     <div className="flex items-center justify-between text-[10px] text-slate-400 px-0.5">
                       <span>
-                        Mostrando <strong className="text-cyan-300">{filteredCameras.length}</strong> cámaras reales
+                        Mostrando <strong className="text-cyan-300">{filteredCameras.length}</strong> cámaras en directo
                       </span>
                       {(camSearch || camFilter !== 'all') && (
                         <button
@@ -2925,19 +2902,11 @@ export default function App() {
                         </button>
                       )}
                     </div>
-
-                    <button
-                      onClick={handleLoadWindyHere}
-                      className="w-full py-1.5 px-3 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/45 text-cyan-100 font-semibold text-[11px] cursor-pointer"
-                    >
-                      🌍 Cargar +Cámaras Aquí (Red Windy Global)
-                    </button>
                   </div>
 
                   {filteredCameras.length === 0 && (
                     <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 text-center text-[11px] text-slate-400">
-                      No hay cámaras que coincidan con &quot;{camSearch}&quot;. Probá otra ciudad o tocá{' '}
-                      <strong className="text-cyan-300">Cargar Webcams Windy</strong>.
+                      No hay cámaras que coincidan con &quot;{camSearch}&quot;. Probá otra ciudad o país.
                     </div>
                   )}
 
