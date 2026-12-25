@@ -1761,8 +1761,12 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
       fl511Res,
       nvRes,
       gaRes,
+      akRes,
+      azRes,
       calgaryRes,
       driveBcRes,
+      albertaRes,
+      manitobaRes,
       tflRes,
       madridRes,
       spainRes,
@@ -1770,6 +1774,7 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
       finlandRes,
       singaporeRes,
       hkRes,
+      lesRes,
     ] = await Promise.all([
       fetchWithTimeout('https://cwwp2.dot.ca.gov/data/d7/cctv/cctvStatusD07.json', {}, 8500).catch(() => null),
       fetchWithTimeout('https://cwwp2.dot.ca.gov/data/d4/cctv/cctvStatusD04.json', {}, 8500).catch(() => null),
@@ -1783,19 +1788,31 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
         {},
         7000,
       ).catch(() => null),
-      fetchWithTimeout('https://fl511.com/map/mapIcons/Cameras', { headers: { 'User-Agent': 'Ojo-F3nix/1.7' } }, 8500).catch(
+      fetchWithTimeout('https://fl511.com/map/mapIcons/Cameras', { headers: { 'User-Agent': 'Ojo-F3nix/1.8' } }, 8500).catch(
         () => null,
       ),
       fetchWithTimeout(
         'https://www.nvroads.com/map/mapIcons/Cameras',
-        { headers: { 'User-Agent': 'Ojo-F3nix/1.7' } },
+        { headers: { 'User-Agent': 'Ojo-F3nix/1.8' } },
         8000,
       ).catch(() => null),
-      fetchWithTimeout('https://511ga.org/map/mapIcons/Cameras', { headers: { 'User-Agent': 'Ojo-F3nix/1.7' } }, 8000).catch(
+      fetchWithTimeout('https://511ga.org/map/mapIcons/Cameras', { headers: { 'User-Agent': 'Ojo-F3nix/1.8' } }, 8000).catch(
+        () => null,
+      ),
+      fetchWithTimeout('https://511.alaska.gov/map/mapIcons/Cameras', { headers: { 'User-Agent': 'Ojo-F3nix/1.8' } }, 8000).catch(
+        () => null,
+      ),
+      fetchWithTimeout('https://www.az511.gov/map/mapIcons/Cameras', { headers: { 'User-Agent': 'Ojo-F3nix/1.8' } }, 8000).catch(
         () => null,
       ),
       fetchWithTimeout('https://data.calgary.ca/resource/k7p9-kppz.json?%24limit=16', {}, 7500).catch(() => null),
       fetchWithTimeout('https://www.drivebc.ca/api/webcams/', {}, 8500).catch(() => null),
+      fetchWithTimeout('https://511.alberta.ca/map/mapIcons/Cameras', { headers: { 'User-Agent': 'Ojo-F3nix/1.8' } }, 8000).catch(
+        () => null,
+      ),
+      fetchWithTimeout('https://www.manitoba511.ca/map/mapIcons/Cameras', { headers: { 'User-Agent': 'Ojo-F3nix/1.8' } }, 8000).catch(
+        () => null,
+      ),
       fetchWithTimeout('https://api.tfl.gov.uk/Place/Type/JamCam', {}, 8500).catch(() => null),
       fetchWithTimeout('https://informo.madrid.es/informo/tmadrid/CCTV.kml', {}, 8500).catch(() => null),
       fetchWithTimeout(
@@ -1810,6 +1827,11 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
         'https://static.data.gov.hk/td/traffic-snapshot-images/code/Traffic_Camera_Locations_En.xml',
         {},
         8500,
+      ).catch(() => null),
+      fetchWithTimeout(
+        'https://raw.githubusercontent.com/william-ricchiuti/Live-Environment-Streams/main/streams.geojson',
+        { headers: { 'User-Agent': 'Ojo-F3nix/1.8' } },
+        9000,
       ).catch(() => null),
     ]);
 
@@ -2385,12 +2407,13 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
       }
     }
 
-    // 10. EE. UU. — Florida (Miami/Orlando/Tampa), Nevada (Las Vegas) y Georgia (Atlanta) — 511 Oficiales
+    // 10. EE. UU. & CANADÁ — Portales 511 Oficiales (Miami, Las Vegas, Atlanta, Alaska, Arizona, Alberta/Banff, Winnipeg)
     const parse511Cams = async (
       resObj: Response | null,
       prefix: string,
       baseUrl: string,
       cityLabel: string,
+      countryLabel: string,
       networkLabel: string,
       maxCams: number,
     ) => {
@@ -2413,7 +2436,7 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
             id: `${prefix}-${x.itemId}`,
             name: `${cityLabel} CCTV · ${x.title?.trim() || `Cam #${x.itemId}`}`,
             city: cityLabel,
-            country: 'EE. UU.',
+            country: countryLabel,
             category: 'traffic',
             stream_type: 'snapshot',
             stream_url: `${baseUrl}/map/Cctv/${x.itemId}`,
@@ -2435,9 +2458,13 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
     };
 
     await Promise.all([
-      parse511Cams(fl511Res, 'us-fl', 'https://fl511.com', 'Miami / Florida', 'Florida FL511 DOT', 14),
-      parse511Cams(nvRes, 'us-nv', 'https://www.nvroads.com', 'Las Vegas / Nevada', 'Nevada DOT 511', 10),
-      parse511Cams(gaRes, 'us-ga', 'https://511ga.org', 'Atlanta / Georgia', 'Georgia 511GA DOT', 10),
+      parse511Cams(fl511Res, 'us-fl', 'https://fl511.com', 'Miami / Florida', 'EE. UU.', 'Florida FL511 DOT', 14),
+      parse511Cams(nvRes, 'us-nv', 'https://www.nvroads.com', 'Las Vegas / Nevada', 'EE. UU.', 'Nevada DOT 511', 10),
+      parse511Cams(gaRes, 'us-ga', 'https://511ga.org', 'Atlanta / Georgia', 'EE. UU.', 'Georgia 511GA DOT', 10),
+      parse511Cams(akRes, 'us-ak', 'https://511.alaska.gov', 'Alaska (Anchorage/Fairbanks)', 'EE. UU.', 'Alaska DOT 511', 10),
+      parse511Cams(azRes, 'us-az', 'https://www.az511.gov', 'Phoenix / Arizona', 'EE. UU.', 'Arizona ADOT 511', 10),
+      parse511Cams(albertaRes, 'ca-ab', 'https://511.alberta.ca', 'Edmonton / Banff', 'Canadá', '511 Alberta (Canadá)', 12),
+      parse511Cams(manitobaRes, 'ca-mb', 'https://www.manitoba511.ca', 'Winnipeg / Manitoba', 'Canadá', 'Manitoba 511 (Canadá)', 8),
     ]);
 
     // 11. CANADÁ — Vancouver & British Columbia (DriveBC Oficial)
@@ -2520,6 +2547,137 @@ async function handleLiveFeed(feed: string, url: URL, res: ServerResponse, req?:
             description: c.Skyring || 'Cámara oficial en tiempo real de rutas y paisajes de Islandia.',
           });
         });
+      } catch {
+        // Ignore
+      }
+    }
+
+    // 13. VIDEO EN DIRECTO REAL (HLS .m3u8 / MP4 / MJPEG verificados CORS=*):
+    // Noruega, Alemania, Taiwán, Indonesia (Yogyakarta), Seattle, Washington DC/VA, Baltimore/MD, Nueva Orleans/LA, Minneapolis/MN
+    if (lesRes && lesRes.ok) {
+      try {
+        const gj = (await lesRes.json()) as {
+          features?: Array<{
+            geometry?: { coordinates?: [number, number] };
+            properties?: {
+              name?: string;
+              url?: string;
+              country_code?: string;
+              source_family?: string;
+              url_type?: string;
+              status?: string;
+              attribution?: string;
+            };
+          }>;
+        };
+        const FAMILY_CONFIG: Record<
+          string,
+          { max: number; countryEs: string; cityEs: string; networkEs: string; streamType: 'hls' | 'mp4' | 'mjpeg' }
+        > = {
+          'NO:vegvesen_video': {
+            max: 16,
+            countryEs: 'Noruega',
+            cityEs: 'Noruega',
+            networkEs: 'Statens Vegvesen Noruega (HLS Vivo)',
+            streamType: 'hls',
+          },
+          'DE:hessen_mobil': {
+            max: 8,
+            countryEs: 'Alemania',
+            cityEs: 'Frankfurt / Hessen',
+            networkEs: 'Hessen Mobil Alemania (MP4 Vivo)',
+            streamType: 'mp4',
+          },
+          'TW:tdx_city_cctv': {
+            max: 14,
+            countryEs: 'Taiwán',
+            cityEs: 'Keelung / Taiwán',
+            networkEs: 'Taiwán TDX CCTV Urbano (MJPEG Vivo)',
+            streamType: 'mjpeg',
+          },
+          'ID:cctv-jogjakota': {
+            max: 12,
+            countryEs: 'Indonesia',
+            cityEs: 'Yogyakarta',
+            networkEs: 'Yogyakarta CCTV Urbano (HLS Vivo)',
+            streamType: 'hls',
+          },
+          'US:seattle_sdot': {
+            max: 12,
+            countryEs: 'EE. UU.',
+            cityEs: 'Seattle, WA',
+            networkEs: 'Seattle SDOT Urbano (HLS Vivo)',
+            streamType: 'hls',
+          },
+          'US:vdot': {
+            max: 12,
+            countryEs: 'EE. UU.',
+            cityEs: 'Washington DC / Virginia',
+            networkEs: 'VDOT Virginia / DC (HLS Vivo)',
+            streamType: 'hls',
+          },
+          'US:mdsha': {
+            max: 10,
+            countryEs: 'EE. UU.',
+            cityEs: 'Baltimore / Maryland',
+            networkEs: 'Maryland MDSHA (HLS Vivo)',
+            streamType: 'hls',
+          },
+          'US:ladotd_511': {
+            max: 10,
+            countryEs: 'EE. UU.',
+            cityEs: 'Nueva Orleans / Louisiana',
+            networkEs: 'Louisiana DOTD (HLS Vivo)',
+            streamType: 'hls',
+          },
+          'US:mndot': {
+            max: 10,
+            countryEs: 'EE. UU.',
+            cityEs: 'Minneapolis / Minnesota',
+            networkEs: 'Minnesota DOT (HLS Vivo)',
+            streamType: 'hls',
+          },
+        };
+
+        const grouped = new Map<string, NonNullable<typeof gj.features>>();
+        for (const feat of gj.features ?? []) {
+          const p = feat.properties;
+          if (!p || p.status !== 'active' || !p.url || !Array.isArray(feat.geometry?.coordinates)) continue;
+          const famKey = `${p.country_code}:${p.source_family}`;
+          if (!FAMILY_CONFIG[famKey]) continue;
+          const list = grouped.get(famKey) ?? [];
+          list.push(feat);
+          grouped.set(famKey, list);
+        }
+
+        for (const [famKey, list] of grouped.entries()) {
+          const cfg = FAMILY_CONFIG[famKey];
+          sampleSpread(list, cfg.max).forEach((feat, idx) => {
+            const p = feat.properties!;
+            const [lon, lat] = feat.geometry!.coordinates!;
+            if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+            const cleanTitle = (p.name || `${cfg.cityEs} #${idx + 1}`).replace(/^(NO|DE|TW|ID)\s*-\s*/i, '').trim();
+            cameras.push({
+              id: `live-${famKey.replace(/[^a-z0-9]/gi, '-').toLowerCase()}-${idx}`,
+              name: `${cfg.cityEs} · ${cleanTitle}`,
+              city: cfg.cityEs,
+              country: cfg.countryEs,
+              category: 'traffic',
+              stream_type: cfg.streamType,
+              stream_url: p.url!,
+              source_network: cfg.networkEs,
+              lat: Number(lat),
+              lon: Number(lon),
+              altitude_m: 20,
+              heading_deg: (idx * 50) % 360,
+              fov_deg: 64,
+              range_m: 900,
+              is_public: true,
+              ai_enabled: cfg.streamType === 'hls',
+              description: `Transmisión de video en directo (${cfg.streamType.toUpperCase()}) de ${cfg.networkEs}.`,
+            });
+          });
+        }
       } catch {
         // Ignore
       }

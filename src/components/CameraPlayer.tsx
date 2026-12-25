@@ -116,7 +116,7 @@ export function CameraPlayer({ cam, heightClass = 'h-48' }: CameraPlayerProps) {
           className="w-full h-full object-cover bg-black"
         />
         <span className="pointer-events-none absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-sky-950/85 border border-sky-400/45 font-mono text-[9px] text-sky-200 font-bold">
-          CCTV LONDRES EN VIVO
+          VIDEO CCTV EN VIVO (MP4)
         </span>
       </div>
     );
@@ -127,7 +127,14 @@ export function CameraPlayer({ cam, heightClass = 'h-48' }: CameraPlayerProps) {
   }
 
   if (cam.stream_type === 'mjpeg') {
-    return <img src={cam.stream_url} alt={cam.name} className={`w-full ${heightClass} object-cover bg-black`} />;
+    return (
+      <div className={`relative w-full ${heightClass} bg-black`}>
+        <img src={cam.stream_url} alt={cam.name} className="w-full h-full object-cover bg-black" />
+        <span className="pointer-events-none absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-emerald-950/85 border border-emerald-400/45 font-mono text-[9px] text-emerald-300 font-bold">
+          VIDEO EN VIVO (MJPEG)
+        </span>
+      </div>
+    );
   }
 
   return (

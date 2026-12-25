@@ -804,6 +804,7 @@ export default function App() {
           (c) =>
             c.stream_type === 'mp4' ||
             c.stream_type === 'hls' ||
+            c.stream_type === 'mjpeg' ||
             c.stream_type === 'youtube',
         );
     const pool = curated.length > 0 ? curated : basePool;
@@ -951,16 +952,21 @@ export default function App() {
         return /argentina|buenos aires|san bernardo|necochea|playa|mar del plata|bariloche|ushuaia|mendoza|cordoba|chile|santiago|uruguay|montevideo|punta del este|brasil|brazil|rio de janeiro|sao paulo|mexico|cancun|colombia|peru|latam/.test(text);
       }
       if (camFilter === 'na') {
-        return /ee\. uu\.|usa|los angeles|san francisco|san diego|california|seattle|washington|austin|miami|florida|las vegas|nevada|atlanta|georgia|nueva york|times square|calgary|vancouver|british columbia|canada/.test(text);
+        return /ee\. uu\.|usa|los angeles|san francisco|san diego|california|seattle|washington|virginia|baltimore|maryland|nueva orleans|louisiana|minneapolis|minnesota|austin|miami|florida|las vegas|nevada|atlanta|georgia|alaska|phoenix|arizona|nueva york|times square|calgary|vancouver|british columbia|alberta|banff|edmonton|winnipeg|manitoba|canada/.test(text);
       }
       if (camFilter === 'eu') {
-        return /espana|madrid|barcelona|valencia|sevilla|malaga|bilbao|dgt|londres|reino unido|uk|venecia|italia|roma|milan|francia|paris|suiza|alpes|alemania|austria|paises bajos|amsterdam|portugal|islandia|reikiavik|finlandia|helsinki|tampere|laponia|europa/.test(text);
+        return /espana|madrid|barcelona|valencia|sevilla|malaga|bilbao|dgt|londres|reino unido|uk|venecia|italia|noruega|alemania|frankfurt|hessen|islandia|reikiavik|finlandia|helsinki|tampere|laponia|europa/.test(text);
       }
       if (camFilter === 'asia') {
-        return /tokio|japon|fuji|osaka|singapur|hong kong|shibuya|kowloon|corea|seul|australia|sidney|nueva zelanda|dubai|emiratos|sudafrica|asia|oceania/.test(text);
+        return /tokio|japon|singapur|hong kong|shibuya|kowloon|taiwan|keelung|indonesia|yogyakarta|asia/.test(text);
       }
       if (camFilter === 'video') {
-        return cam.stream_type === 'hls' || cam.stream_type === 'mp4' || cam.stream_type === 'youtube';
+        return (
+          cam.stream_type === 'hls' ||
+          cam.stream_type === 'mp4' ||
+          cam.stream_type === 'mjpeg' ||
+          cam.stream_type === 'youtube'
+        );
       }
       return /iss|nasa|espacio|orbital|space/.test(text);
     });
@@ -2836,10 +2842,10 @@ export default function App() {
                       )}
                     </div>
 
-                    {/* Accesos rápidos a ciudades con cámaras en directo dentro de la app */}
+                    {/* Accesos rápidos a ciudades y países con cámaras en directo dentro de la app */}
                     {!camSearch && (
                       <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
-                        {['Buenos Aires', 'Madrid', 'Londres', 'Miami', 'Las Vegas', 'San Francisco', 'Los Ángeles', 'San Diego', 'Vancouver', 'Calgary', 'Islandia', 'Tokio', 'Singapur', 'Hong Kong'].map(
+                        {['Buenos Aires', 'Noruega', 'Alemania', 'Taiwán', 'Indonesia', 'Madrid', 'Londres', 'Islandia', 'Alaska', 'Seattle', 'Washington DC', 'Nueva Orleans', 'Miami', 'Las Vegas', 'Vancouver', 'Banff', 'Tokio', 'Hong Kong'].map(
                           (cityChip) => (
                             <button
                               key={cityChip}

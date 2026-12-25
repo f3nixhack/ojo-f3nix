@@ -30,7 +30,7 @@
 
 ### Opción A — Instalador / Portable para Windows (`.exe`) *(Recomendado — no requiere Node.js)*
 1. Entrá a la sección **[Releases](../../releases)** de este repositorio.
-2. Descargá **`Ojo-F3nix-Setup-1.7.1.exe`** (instalador clásico) o **`Ojo-F3nix-Portable-1.7.1.exe`** (sin instalar).
+2. Descargá **`Ojo-F3nix-Setup-1.8.0.exe`** (instalador clásico) o **`Ojo-F3nix-Portable-1.8.0.exe`** (sin instalar).
 3. Hacé doble clic y listo. *(Si Windows SmartScreen muestra aviso por ser software independiente sin firma paga, hacé clic en **Más información → Ejecutar de todas formas**).*
 
 ### Opción B — Desde el código fuente con 1 clic (Windows / Mac / Linux)
@@ -63,7 +63,7 @@ npm run start
 - **Cables Submarinos + Estaciones de Amarre & IXPs** (TeleGeography, incluyendo Las Toninas y CABASE), **Cortes BGP (Georgia Tech IODA)** y **Noticias de Ciberseguridad y Mundo en español** (INCIBE-CERT, Segu-Info, Hispasec, ESET, BBC Mundo, El País, France 24).
 
 ### Cámaras en Vivo, IA Edge & Visión Táctica
-- **+220 cámaras urbanas y viales en directo dentro de la app** (sin redirecciones externas) con **conos de visión 3D** y **buscador instantáneo por ciudad/país**: Argentina 4K, Madrid, España DGT, Londres TfL MP4, Los Ángeles/San Francisco/San Diego Caltrans HLS, Miami FL511, Las Vegas NV, Atlanta 511GA, Seattle WSDOT, Austin DOT, Vancouver DriveBC, Calgary, Islandia Vegagerðin, Finlandia Digitraffic, Tokio, Singapur 1080p, Hong Kong, Venecia y NASA ISS.
+- **+350 cámaras y transmisiones de VIDEO EN DIRECTO dentro de la app** (HLS `.m3u8`, MP4, MJPEG y CCTV oficial — cero redirecciones externas) con **conos 3D** y **buscador por ciudad/país**: **Noruega** (HLS), **Alemania** (MP4), **Taiwán** (MJPEG), **Indonesia / Yogyakarta** (HLS), **España** (Madrid + DGT), **Reino Unido** (Londres MP4), **Islandia**, **Finlandia**, **EE. UU.** (Seattle/Washington DC/Baltimore/Nueva Orleans/Minneapolis/California HLS + Miami/Las Vegas/Atlanta/Alaska/Arizona), **Canadá** (Vancouver/Banff/Edmonton/Calgary/Winnipeg), **Argentina 4K**, **Tokio**, **Singapur 1080p**, **Hong Kong**, **Venecia** y **NASA ISS**.
 - **IA Edge en tu navegador (`TensorFlow.js COCO-SSD`)** para conteo de autos y personas con gráfico en vivo.
 - **Filtros tácticos GLSL en tiempo real:** Normal, Visión Nocturna (`Noct`), Térmico FLIR (`Térm`) y Radar (`Rad`).
 

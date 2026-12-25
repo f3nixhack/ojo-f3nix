@@ -42,8 +42,8 @@ android {
         applicationId = "com.f3nix.ojo"
         minSdk = 26
         targetSdk = 36
-        versionCode = 7
-        versionName = "1.7.1"
+        versionCode = 8
+        versionName = "1.8.0"
 
         vectorDrawables {
             useSupportLibrary = true
